@@ -2,6 +2,7 @@
 import fs5 from "node:fs";
 import os4 from "node:os";
 import path4 from "node:path";
+import { spawn as spawn2 } from "node:child_process";
 
 // src/rules.js
 function canonicalizePrompt(text) {
@@ -2930,6 +2931,149 @@ async function downloadSingle({ src, label, tmpPath, fetchImpl, fsPromises, stal
     }
   }
 }
+async function downloadParallelRanges({
+  url,
+  destPath,
+  expectedBytes = 0,
+  connections = 12,
+  chunkSize = 8 * 1024 * 1024,
+  fetchImpl = globalThis.fetch.bind(globalThis),
+  fsPromises,
+  onProgress,
+  chunkTimeoutMs = 120000,
+  maxRetriesPerChunk = 4,
+  signal = null
+}) {
+  if (!fsPromises)
+    throw new Error("downloadParallelRanges 需要 fsPromises");
+  if (signal?.aborted)
+    throw new Error("任务已取消");
+  const headersBase = { "User-Agent": "Asuna-Workbench-Bootstrap/1.0" };
+  const probe = await fetchImpl(url, { method: "GET", headers: { ...headersBase, Range: "bytes=0-0" }, redirect: "follow", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000) });
+  if (probe.status !== 206) {
+    try {
+      await probe.body?.cancel?.();
+    } catch {}
+    throw new Error(`服务器不支持 Range 分段下载（HTTP ${probe.status}）`);
+  }
+  const cr = String(probe.headers?.get?.("content-range") || "");
+  const m = /\/(\d+)\s*$/.exec(cr);
+  const total = Number(m?.[1]) || expectedBytes;
+  try {
+    await probe.body?.cancel?.();
+  } catch {}
+  if (!total || total <= 0)
+    throw new Error("无法获取文件总大小");
+  const tmpPath = destPath + ".par.part";
+  const totalChunks = Math.max(1, Math.ceil(total / chunkSize));
+  const workerCount = Math.max(1, Math.min(connections, totalChunks));
+  let nextIdx = 0, doneChunks = 0, received = 0, failed = false;
+  const inFlight = new Map;
+  const startTime = Date.now();
+  let handle = null;
+  const liveReceived = () => {
+    let s = received;
+    for (const v of inFlight.values())
+      s += v;
+    return s;
+  };
+  const downloadOneChunk = async (idx) => {
+    const start = idx * chunkSize;
+    const end = Math.min(total - 1, start + chunkSize - 1);
+    for (let attempt = 1;attempt <= maxRetriesPerChunk; attempt++) {
+      if (signal?.aborted || failed)
+        throw new Error("任务已取消");
+      const ctrl = new AbortController;
+      let timer = setTimeout(() => ctrl.abort(new Error("分块下载超时")), chunkTimeoutMs);
+      try {
+        const combined = signal && typeof AbortSignal.any === "function" ? AbortSignal.any([signal, ctrl.signal]) : ctrl.signal;
+        const resp = await fetchImpl(url, { method: "GET", headers: { ...headersBase, Range: `bytes=${start}-${end}` }, redirect: "follow", signal: combined });
+        if (resp.status !== 206)
+          throw new Error(`分块返回 HTTP ${resp.status}（期望 206）`);
+        let len = 0;
+        const parts = [];
+        if (resp.body && typeof resp.body[Symbol.asyncIterator] === "function") {
+          for await (const c of resp.body) {
+            const b = Buffer.from(c);
+            parts.push(b);
+            len += b.length;
+            inFlight.set(idx, len);
+          }
+        } else {
+          const b = Buffer.from(await resp.arrayBuffer());
+          parts.push(b);
+          len = b.length;
+          inFlight.set(idx, len);
+        }
+        clearTimeout(timer);
+        timer = null;
+        if (len !== end - start + 1)
+          throw new Error(`分块长度不符（期望 ${end - start + 1}，实收 ${len}）`);
+        const buf = Buffer.concat(parts);
+        inFlight.delete(idx);
+        await handle.write(buf, 0, buf.length, start);
+        received += buf.length;
+        doneChunks += 1;
+        return;
+      } catch (err) {
+        inFlight.delete(idx);
+        if (signal?.aborted)
+          throw new Error("任务已取消");
+        if (attempt === maxRetriesPerChunk || failed)
+          throw new Error(`分块 ${idx} 下载失败：${err?.message || err}`);
+        await new Promise((r) => setTimeout(r, 600 * attempt));
+      } finally {
+        if (timer)
+          clearTimeout(timer);
+      }
+    }
+  };
+  try {
+    handle = await fsPromises.open(tmpPath, "w");
+    const tickTimer = setInterval(() => {
+      const now = Date.now();
+      const elapsedS = Math.max((now - startTime) / 1000, 0.001);
+      onProgress?.({ phase: "downloading", received: liveReceived(), total, speedBps: liveReceived() / elapsedS, doneChunks, totalChunks, parallel: true });
+    }, 400);
+    try {
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (nextIdx < totalChunks && !signal?.aborted && !failed) {
+          const my = nextIdx++;
+          try {
+            await downloadOneChunk(my);
+          } catch (e) {
+            failed = true;
+            throw e;
+          }
+        }
+      });
+      await Promise.all(workers);
+    } finally {
+      clearInterval(tickTimer);
+    }
+    await handle.close();
+    handle = null;
+    const st = await fsPromises.stat(tmpPath);
+    if (st.size !== total)
+      throw new Error(`并发下载总大小不符（期望 ${total}，实际 ${st.size}）`);
+    try {
+      await fsPromises.unlink(destPath);
+    } catch {}
+    await fsPromises.rename(tmpPath, destPath);
+    onProgress?.({ phase: "done", received: total, total, speedBps: total / Math.max((Date.now() - startTime) / 1000, 0.001) });
+    return { path: destPath, bytes: total, parallel: true, connections: workerCount };
+  } catch (err) {
+    if (handle) {
+      try {
+        await handle.close();
+      } catch {}
+    }
+    try {
+      await fsPromises.unlink(tmpPath);
+    } catch {}
+    throw err;
+  }
+}
 
 // src/bootstrap.js
 var execFileAsync2 = promisify2(execFile2);
@@ -3450,7 +3594,7 @@ class BootstrapService {
     onProgress?.({ label: `JADX Bridge 0.7.1 配置完成：${target}`, percent: 100 });
     return { ok: true, path: target };
   }
-  async installGhidra({ mode = "online", zipPath = "" } = {}, onProgress) {
+  async installGhidra({ mode = "online", zipPath = "", signal = null } = {}, onProgress) {
     await this.fsPromises.mkdir(path3.join(this.root, "ghidra"), { recursive: true });
     let archive = zipPath;
     if (mode === "local") {
@@ -3463,26 +3607,71 @@ class BootstrapService {
       if (!asset)
         throw new Error("Ghidra 最新 Release 中未找到 zip 资产");
       archive = path3.join(this.root, "ghidra", asset.name);
-      const sources = [
-        { label: "GitHub API 资产通道", url: asset.url, headers: { Accept: "application/octet-stream" }, expectedBytes: asset.size },
-        { label: "加速镜像 gh-proxy", url: `https://gh-proxy.com/${asset.browser_download_url}`, expectedBytes: asset.size }
+      const rawUrl = asset.browser_download_url;
+      const parallelUrls = [
+        { label: "GitHub 直连并发", url: rawUrl },
+        { label: "ghproxy.net 镜像并发", url: `https://ghproxy.net/${rawUrl}` },
+        { label: "gh-proxy 镜像并发", url: `https://gh-proxy.com/${rawUrl}` }
       ];
-      await downloadWithFallback({
-        sources,
-        destPath: archive,
-        fetchImpl: this.fetchImpl,
-        fsPromises: this.fsPromises,
-        stallMs: 45000,
-        minSpeedBps: 120 * 1024,
-        lowSpeedGraceMs: 20000,
-        onProgress: (p) => {
-          if (p.phase === "downloading") {
-            const pct = p.total ? 2 + Math.round(p.received / p.total * 55) : 20;
-            onProgress?.({ label: `下载 Ghidra（${p.sourceLabel}）：${(p.received / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(0)} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: pct });
-          } else
-            onProgress?.({ label: p.message || `尝试 ${p.sourceLabel}…`, percent: 2 });
+      let parallelOk = false;
+      const parErrors = [];
+      for (const cand of parallelUrls) {
+        try {
+          await downloadParallelRanges({
+            url: cand.url,
+            destPath: archive,
+            expectedBytes: asset.size,
+            connections: 14,
+            chunkSize: 4 * 1024 * 1024,
+            fetchImpl: this.fetchImpl,
+            fsPromises: this.fsPromises,
+            chunkTimeoutMs: 90000,
+            signal,
+            onProgress: (p) => {
+              if (p.phase === "downloading")
+                onProgress?.({ label: `并发下载 Ghidra（${cand.label}）：${(p.received / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(0)} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: Math.min(60, Math.round(p.received / p.total * 60)) });
+            }
+          });
+          parallelOk = true;
+          break;
+        } catch (err) {
+          parErrors.push(`${cand.label}: ${err?.message || err}`);
+          onProgress?.({ label: `${cand.label} 并发不可用，切换下一通道…`, percent: 3 });
         }
-      });
+      }
+      if (!parallelOk) {
+        onProgress?.({ label: `并发下载未成功，回退多源单流下载（${parErrors.join("；").slice(0, 120)}）`, percent: 3 });
+        const sources = [
+          { label: "加速镜像 ghproxy.net", url: `https://ghproxy.net/${rawUrl}`, expectedBytes: asset.size },
+          { label: "加速镜像 gh-proxy", url: `https://gh-proxy.com/${rawUrl}`, expectedBytes: asset.size },
+          { label: "GitHub API 资产通道", url: asset.url, headers: { Accept: "application/octet-stream" }, expectedBytes: asset.size }
+        ];
+        await downloadWithFallback({
+          sources,
+          destPath: archive,
+          fetchImpl: this.fetchImpl,
+          fsPromises: this.fsPromises,
+          stallMs: 45000,
+          minSpeedBps: 900 * 1024,
+          lowSpeedGraceMs: 20000,
+          onProgress: (p) => {
+            if (p.phase === "downloading") {
+              const pct = p.total ? 2 + Math.round(p.received / p.total * 55) : 20;
+              onProgress?.({ label: `下载 Ghidra（${p.sourceLabel}）：${(p.received / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(0)} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: pct });
+            } else
+              onProgress?.({ label: p.message || `尝试 ${p.sourceLabel}…`, percent: 2 });
+          }
+        });
+      }
+      const shaMatch = /SHA-256:\s*`?([0-9a-f]{64})`?/i.exec(String(rel.body || ""));
+      if (shaMatch) {
+        onProgress?.({ label: "正在校验 Ghidra 官方 SHA-256…", percent: 62 });
+        const actual = await sha256File(archive);
+        if (actual !== shaMatch[1].toLowerCase()) {
+          await this.fsPromises.rm(archive, { force: true }).catch(() => {});
+          throw new Error(`Ghidra 压缩包 SHA-256 与官方不符（期望 ${shaMatch[1].slice(0, 16)}…，实际 ${actual.slice(0, 16)}…），已删除`);
+        }
+      }
     }
     const extractDir = path3.join(this.root, "ghidra", `pkg-${Date.now()}`);
     await this.extractArchive(archive, extractDir, onProgress);
@@ -4435,6 +4624,7 @@ class JobRunner {
     this.throttleMs = throttleMs;
     this.task = { running: false, label: "", percent: 0, logs: [], result: "", error: "", results: [] };
     this.disposed = false;
+    this.abortController = null;
   }
   isBusy() {
     return this.task.running;
@@ -4476,7 +4666,8 @@ class JobRunner {
       }
     };
     try {
-      const r = await worker(onProgress);
+      this.abortController = new AbortController;
+      const r = await worker(onProgress, this.abortController.signal);
       if (this.disposed)
         return { started: true, disposed: true };
       if (r?.results && Array.isArray(r.results)) {
@@ -4506,6 +4697,7 @@ class JobRunner {
   }
   dispose() {
     this.disposed = true;
+    this.abortController?.abort();
   }
 }
 
@@ -5022,7 +5214,7 @@ class PanelBridge {
       },
       installTool: (m) => {
         const tool = m.tool || m.value || "";
-        this.jobs.run(`安装 ${tool}…`, (p) => {
+        this.jobs.run(`安装 ${tool}…`, (p, signal) => {
           const b = this.bootstrapService;
           if (tool === "reaCli")
             return b.installReaCli({ version: m.version || "6.5.0", registry: m.registry || "https://registry.npmmirror.com" }, p);
@@ -5035,7 +5227,7 @@ class PanelBridge {
           if (tool === "jadxBridge")
             return b.installJadxBridge({ mode: "online" }, p);
           if (tool === "ghidra")
-            return b.installGhidra({ mode: "online" }, p);
+            return b.installGhidra({ mode: "online", signal }, p);
           throw new Error(`未知安装目标：${tool || "（未提供 tool 参数）"}`);
         });
         return { started: true };
@@ -5795,6 +5987,18 @@ function setting(context, key, fallback) {
     return fallback;
   }
 }
+function openExternalUrl(context, url) {
+  if (typeof url !== "string" || !/^https?:\/\//i.test(url))
+    return false;
+  if (process.platform === "win32") {
+    try {
+      const child = spawn2("rundll32.exe", ["url.dll,FileProtocolHandler", url], { detached: true, stdio: "ignore", windowsHide: true });
+      child.unref?.();
+      return true;
+    } catch {}
+  }
+  return context.ui?.openExternal?.(url) ?? false;
+}
 async function activate(context, overrides = {}) {
   const guardCoreText = readPromptFile("guard-core.md", DEFAULT_FALLBACK_CORE);
   const armorCoreText = readPromptFile("armor-core.md", `# 强化破甲与意图路由核心
@@ -6047,7 +6251,7 @@ async function activate(context, overrides = {}) {
     onPersistNow: persistNow,
     onSchedulePersist: persist,
     onNotify: (msg, opts) => context.ui.showNotification(msg, opts),
-    onOpenExternal: (url) => context.ui.openExternal(url),
+    onOpenExternal: (url) => openExternalUrl(context, url),
     findIdaInstallationsFn: () => findIdaInstallations(),
     getFallbackReaEnv: () => state.mcpConfigsBackup?.rea?.env || null,
     onLinkMcpChange: (flag) => {

@@ -127,3 +127,64 @@ test('BootstrapService.installAbsec deploys local zip, writes VBS, registers MCP
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('downloadParallelRanges downloads chunks concurrently in correct order and verifies byte integrity', async () => {
+  const { downloadParallelRanges } = await import('../plugin/src/download.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-par-'));
+  try {
+    const payload = Buffer.alloc(10 * 1024 * 1024 + 12345);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 31 + 7) & 0xff;
+    let concurrent = 0, peak = 0;
+    const fetchImpl = async (url, init) => {
+      const range = init.headers.Range;
+      const m = /bytes=(\d+)-(\d+)/.exec(range);
+      const s = Number(m[1]), e = Number(m[2]);
+      concurrent += 1; peak = Math.max(peak, concurrent);
+      await new Promise((r) => setTimeout(r, 15));
+      concurrent -= 1;
+      return { status: 206, headers: { get: (k) => k === 'content-range' ? `bytes ${s}-${e}/${payload.length}` : null }, async arrayBuffer() { return payload.subarray(s, e + 1); }, body: { async cancel() {} } };
+    };
+    const dest = path.join(tmp, 'out.bin');
+    const r = await downloadParallelRanges({ url: 'https://fake/file.zip', destPath: dest, connections: 6, chunkSize: 1024 * 1024, fetchImpl, fsPromises: fs.promises });
+    assert.equal(r.bytes, payload.length);
+    assert.ok(peak >= 3, 'chunks must be fetched concurrently');
+    const out = fs.readFileSync(dest);
+    assert.ok(out.equals(payload), 'assembled file must equal original bytes');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('JobRunner.dispose aborts in-flight worker signal and downloadParallelRanges stops on signal', async () => {
+  const { JobRunner } = await import('../plugin/src/jobs.js');
+  const { downloadParallelRanges } = await import('../plugin/src/download.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-abort-'));
+  try {
+    const jr = new JobRunner();
+    let seenAborted = false;
+    const p = jr.run('t', (onProg, signal) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => { seenAborted = true; resolve({}); }, { once: true });
+    }));
+    jr.dispose();
+    await p;
+    assert.equal(seenAborted, true, 'dispose() must abort worker AbortSignal');
+
+    const ac = new AbortController();
+    const fetchImpl = async (url, init) => {
+      const m = /bytes=(\d+)-(\d+)/.exec(init.headers.Range);
+      const s = Number(m[1]), e = Number(m[2]);
+      return {
+        status: 206,
+        headers: { get: () => `bytes ${s}-${e}/104857600` },
+        body: (async function* () { setTimeout(() => ac.abort(), 50); for (let i = 0; i < 50; i++) { await new Promise((r) => setTimeout(r, 10)); yield Buffer.alloc(e - s + 1); } })(),
+        async arrayBuffer() { return Buffer.alloc(e - s + 1); },
+      };
+    };
+    await assert.rejects(() => downloadParallelRanges({
+      url: 'https://x/f', destPath: path.join(tmp, 'x.bin'), connections: 2, chunkSize: 1024,
+      fetchImpl, fsPromises: fs.promises, signal: ac.signal,
+    }), /任务已取消|下载失败/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

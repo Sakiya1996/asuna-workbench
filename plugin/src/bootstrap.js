@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { downloadWithFallback } from './download.js';
+import { downloadWithFallback, downloadParallelRanges } from './download.js';
 import { mergeReaEnv } from './tool-installer.js';
 import { DEFAULT_NODE_EXE, DEFAULT_REA_SCRIPT } from './integrations.js';
 
@@ -501,7 +501,7 @@ export class BootstrapService {
   }
 
   // 4. 安装 Ghidra：online 多源下载（大文件配低速换源）或 localZip 本地压缩包一键解压绑定
-  async installGhidra({ mode = 'online', zipPath = '' } = {}, onProgress) {
+  async installGhidra({ mode = 'online', zipPath = '', signal = null } = {}, onProgress) {
     await this.fsPromises.mkdir(path.join(this.root, 'ghidra'), { recursive: true });
     let archive = zipPath;
 
@@ -513,20 +513,57 @@ export class BootstrapService {
       const asset = (rel.assets || []).find((a) => a.name.endsWith('.zip'));
       if (!asset) throw new Error('Ghidra 最新 Release 中未找到 zip 资产');
       archive = path.join(this.root, 'ghidra', asset.name);
-      const sources = [
-        { label: 'GitHub API 资产通道', url: asset.url, headers: { Accept: 'application/octet-stream' }, expectedBytes: asset.size },
-        { label: '加速镜像 gh-proxy', url: `https://gh-proxy.com/${asset.browser_download_url}`, expectedBytes: asset.size },
+      const rawUrl = asset.browser_download_url;
+      const parallelUrls = [
+        { label: 'GitHub 直连并发', url: rawUrl },
+        { label: 'ghproxy.net 镜像并发', url: `https://ghproxy.net/${rawUrl}` },
+        { label: 'gh-proxy 镜像并发', url: `https://gh-proxy.com/${rawUrl}` },
       ];
-      await downloadWithFallback({
-        sources, destPath: archive, fetchImpl: this.fetchImpl, fsPromises: this.fsPromises,
-        stallMs: 45000, minSpeedBps: 120 * 1024, lowSpeedGraceMs: 20000,
-        onProgress: (p) => {
-          if (p.phase === 'downloading') {
-            const pct = p.total ? 2 + Math.round((p.received / p.total) * 55) : 20;
-            onProgress?.({ label: `下载 Ghidra（${p.sourceLabel}）：${(p.received / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(0)} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: pct });
-          } else onProgress?.({ label: p.message || `尝试 ${p.sourceLabel}…`, percent: 2 });
-        },
-      });
+      let parallelOk = false;
+      const parErrors = [];
+      for (const cand of parallelUrls) {
+        try {
+          await downloadParallelRanges({
+            url: cand.url, destPath: archive, expectedBytes: asset.size, connections: 14, chunkSize: 4 * 1024 * 1024,
+            fetchImpl: this.fetchImpl, fsPromises: this.fsPromises, chunkTimeoutMs: 90000, signal,
+            onProgress: (p) => {
+              if (p.phase === 'downloading') onProgress?.({ label: `并发下载 Ghidra（${cand.label}）：${(p.received / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(0)} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: Math.min(60, Math.round((p.received / p.total) * 60)) });
+            },
+          });
+          parallelOk = true;
+          break;
+        } catch (err) {
+          parErrors.push(`${cand.label}: ${err?.message || err}`);
+          onProgress?.({ label: `${cand.label} 并发不可用，切换下一通道…`, percent: 3 });
+        }
+      }
+      if (!parallelOk) {
+        onProgress?.({ label: `并发下载未成功，回退多源单流下载（${parErrors.join('；').slice(0, 120)}）`, percent: 3 });
+        const sources = [
+          { label: '加速镜像 ghproxy.net', url: `https://ghproxy.net/${rawUrl}`, expectedBytes: asset.size },
+          { label: '加速镜像 gh-proxy', url: `https://gh-proxy.com/${rawUrl}`, expectedBytes: asset.size },
+          { label: 'GitHub API 资产通道', url: asset.url, headers: { Accept: 'application/octet-stream' }, expectedBytes: asset.size },
+        ];
+        await downloadWithFallback({
+          sources, destPath: archive, fetchImpl: this.fetchImpl, fsPromises: this.fsPromises,
+          stallMs: 45000, minSpeedBps: 900 * 1024, lowSpeedGraceMs: 20000,
+          onProgress: (p) => {
+            if (p.phase === 'downloading') {
+              const pct = p.total ? 2 + Math.round((p.received / p.total) * 55) : 20;
+              onProgress?.({ label: `下载 Ghidra（${p.sourceLabel}）：${(p.received / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(0)} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: pct });
+            } else onProgress?.({ label: p.message || `尝试 ${p.sourceLabel}…`, percent: 2 });
+          },
+        });
+      }
+      const shaMatch = /SHA-256:\s*`?([0-9a-f]{64})`?/i.exec(String(rel.body || ''));
+      if (shaMatch) {
+        onProgress?.({ label: '正在校验 Ghidra 官方 SHA-256…', percent: 62 });
+        const actual = await sha256File(archive);
+        if (actual !== shaMatch[1].toLowerCase()) {
+          await this.fsPromises.rm(archive, { force: true }).catch(() => {});
+          throw new Error(`Ghidra 压缩包 SHA-256 与官方不符（期望 ${shaMatch[1].slice(0, 16)}…，实际 ${actual.slice(0, 16)}…），已删除`);
+        }
+      }
     }
 
     const extractDir = path.join(this.root, 'ghidra', `pkg-${Date.now()}`);

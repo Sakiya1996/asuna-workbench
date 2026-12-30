@@ -9,6 +9,7 @@ export class JobRunner {
     this.throttleMs = throttleMs;
     this.task = { running: false, label: '', percent: 0, logs: [], result: '', error: '', results: [] };
     this.disposed = false;
+    this.abortController = null;
   }
 
   isBusy() {
@@ -48,7 +49,8 @@ export class JobRunner {
     };
 
     try {
-      const r = await worker(onProgress);
+      this.abortController = new AbortController();
+      const r = await worker(onProgress, this.abortController.signal);
       if (this.disposed) return { started: true, disposed: true };
       if (r?.results && Array.isArray(r.results)) {
         t.results = r.results;
@@ -76,5 +78,6 @@ export class JobRunner {
 
   dispose() {
     this.disposed = true;
+    this.abortController?.abort();
   }
 }

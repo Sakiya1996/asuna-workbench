@@ -296,14 +296,14 @@ export class PanelBridge {
         this.pushUi(); await this.onPersistNow();
         this.onNotify(s.reverseProfile === 'off' ? '已关闭逆向工作流预设注入' : (s.reverseProfile === 'auto' ? '已开启逆向自动预判（按目标自选工作流）' : '已应用指定逆向工作流预设'), { type: 'success' });
       },
-      installTool: (m) => { const tool = m.tool || m.value || ''; void this.jobs.run(`安装 ${tool}…`, (p) => {
+      installTool: (m) => { const tool = m.tool || m.value || ''; void this.jobs.run(`安装 ${tool}…`, (p, signal) => {
         const b = this.bootstrapService;
         if (tool === 'reaCli') return b.installReaCli({ version: m.version || '6.5.0', registry: m.registry || 'https://registry.npmmirror.com' }, p);
         if (tool === 'jdk') return b.installJdk(p);
         if (tool === 'adb') return b.installAdb(p);
         if (tool === 'frida') return b.installFrida(p);
         if (tool === 'jadxBridge') return b.installJadxBridge({ mode: 'online' }, p);
-        if (tool === 'ghidra') return b.installGhidra({ mode: 'online' }, p);
+        if (tool === 'ghidra') return b.installGhidra({ mode: 'online', signal }, p);
         throw new Error(`未知安装目标：${tool || '（未提供 tool 参数）'}`);
       }); return { started: true }; },
       installLocalTool: (m) => { const tool = m.tool || m.value || ''; void this.jobs.run(`本地导入 ${tool}…`, (p) => {

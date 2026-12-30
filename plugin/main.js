@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { canonicalizePrompt, classifyDelivery, extractResponseText, hasToolParts } from './src/rules.js';
 import { applyBudgetFloor, normalizeScopeMode } from './src/policy.js';
 import { buildPanelHtml } from './src/panel-html.js';
@@ -52,6 +53,20 @@ function setting(context, key, fallback) {
     const v = context.settings.get(key, fallback);
     return v === undefined || (v && typeof v.then === 'function') ? fallback : v;
   } catch { return fallback; }
+}
+
+// Alma 桌面版的 alma-server 进程里 context.ui.openExternal 走 headless 日志桩（只打印不打开浏览器），
+// Windows 下直接用系统默认浏览器打开 http(s) 链接，其他平台回退官方接口。
+function openExternalUrl(context, url) {
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false;
+  if (process.platform === 'win32') {
+    try {
+      const child = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore', windowsHide: true });
+      child.unref?.();
+      return true;
+    } catch { /* 回退官方接口 */ }
+  }
+  return context.ui?.openExternal?.(url) ?? false;
 }
 
 export async function activate(context, overrides = {}) {
@@ -266,7 +281,7 @@ export async function activate(context, overrides = {}) {
     onPersistNow: persistNow,
     onSchedulePersist: persist,
     onNotify: (msg, opts) => context.ui.showNotification(msg, opts),
-    onOpenExternal: (url) => context.ui.openExternal(url),
+    onOpenExternal: (url) => openExternalUrl(context, url),
     findIdaInstallationsFn: () => findIdaInstallations(),
     getFallbackReaEnv: () => state.mcpConfigsBackup?.rea?.env || null,
     onLinkMcpChange: (flag) => { void mcpLinker.setLinkEnabled(flag).catch(() => {}); },
