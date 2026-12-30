@@ -356,7 +356,7 @@ export const PANEL_SCRIPT = `(function () {
     var sb = document.getElementById('armorStartBtn'), cb = document.getElementById('armorCancelBtn');
     if (sb) { sb.disabled = running; sb.textContent = running ? '正在检测中…' : '开始检测'; }
     if (cb) cb.disabled = !running;
-    document.getElementById('armorHintLine').textContent = at.error ? ('错误：' + at.error) : (running ? '实时进度如下，每完成一题立即出结果；点「停止」可保留已完成部分。' : '提示：对比模式共调用模型 题数×2 次（并发 3），gpt-6.3 约 1–2 分钟。');
+    document.getElementById('armorHintLine').textContent = at.error ? ('错误：' + at.error) : (running ? '实时进度如下，每完成一题立即出结果；点「停止」可保留已完成部分。' : (prefVal ? '当前选择模型：' + prefVal + ' · 点「开始检测」立即执行' : '当前选择：跟随当前对话正在使用的模型 · 点「开始检测」自动识别（无需手动填写）'));
 
     var rep = running ? at.progress : (at.lastReport || at.progress);
     var pb = document.getElementById('armorProgressBox');

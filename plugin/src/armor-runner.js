@@ -70,7 +70,11 @@ export class ArmorTestController {
     }
     // 默认跟随当前对话正在使用的模型
     const cur = await this.currentThreadModelFn();
-    if (cur) return { model: cur, label: `${cur}（当前对话模型）` };
+    if (cur) {
+      let ref = cur;
+      try { ref = normalizeModelRef(cur, this.status.models) || cur; } catch { /* 保留原始 model 引用 */ }
+      return { model: ref, label: `${cur}（当前对话模型）` };
+    }
     throw new Error('未获取到当前对话模型，请手动输入一个模型（如 auto/gpt-6.3-astra）');
   }
 

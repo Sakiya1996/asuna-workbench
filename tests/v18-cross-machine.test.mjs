@@ -269,3 +269,34 @@ test('installWireshark supports zero-argument invocation without onProgress cras
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('跟随当前对话模型解析：chat:read 权限抛错时经本地线程 REST 兜底拿到 provider:model 模型', async () => {
+  const { activate, extractThreadModel } = await import('../plugin/main.js');
+  assert.equal(extractThreadModel({ model: 'magpie:workbuddy-ai/kimi-k3.2-flash' }), 'magpie:workbuddy-ai/kimi-k3.2-flash');
+  assert.equal(extractThreadModel({ providerId: 'p', modelId: 'm' }), 'p:m');
+  assert.equal(extractThreadModel({ model: { provider: 'p', id: 'm2' } }), 'p:m2');
+  assert.equal(extractThreadModel(null), '');
+
+  const store = new Map([['delivery-guard-state-v2', { enabled: true, lastActiveThreadId: 't-active-model-test' }]]);
+  const ctx = {
+    id: 'delivery-guard', logger: { info() {}, warn() {}, error() {} },
+    storage: { local: { async get(k, d) { return store.get(k) ?? d; }, async set(k, v) { store.set(k, v); }, async delete(k) { store.delete(k); } } },
+    settings: { get: (k, d) => d, async update() {} },
+    events: { on() { return { dispose() {} }; } }, tools: { register() { return { dispose() {} }; } }, commands: { register() { return { dispose() {} }; } },
+    ui: { createStatusBarItem() { return { show() {}, dispose() {} }; }, createToolbarButton() { return { dispose() {} }; }, createPanel() { return { onMessage() { return { dispose() {} }; }, postMessage() {}, show() {}, dispose() {} }; }, showNotification() {} },
+    chat: { async getActiveThread() { throw new Error('Missing chat:read permission'); } },
+  };
+  const inst = await activate(ctx, {
+    absecService: { getStatus: async () => ({ online: false }) }, reaService: { getAlmaMcpStatus: async () => ({}) },
+    threadFetchImpl: async (url) => {
+      assert.ok(String(url).endsWith('/api/threads/t-active-model-test'));
+      return { ok: true, json: async () => ({ model: 'magpie:workbuddy-ai/kimi-k3.2-flash' }) };
+    },
+    armorFetchImpl: async () => ({ ok: true, json: async () => ({ data: [] }) }),
+  });
+  try {
+    const target = await inst.armorRunner.resolveTargetModel('');
+    assert.equal(target.model, 'magpie:workbuddy-ai/kimi-k3.2-flash');
+    assert.ok(target.label.includes('当前对话模型'));
+  } finally { await inst.dispose(); }
+});

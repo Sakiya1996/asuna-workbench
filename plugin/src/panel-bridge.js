@@ -239,6 +239,7 @@ export class PanelBridge {
         if (this.armorRunner?.state) this.armorRunner.state.armorModelPref = v;
         await this.onPersistNow();
         this.pushUi();
+        this.onNotify?.(v ? `检测模型已选择：${v}` : '已选择「跟随当前对话模型」，开始检测时自动识别当前会话模型', { type: 'success' });
         return { ok: true, value: v };
       },
       armorTestStart: (m) => {

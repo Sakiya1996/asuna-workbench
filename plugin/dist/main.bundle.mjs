@@ -1184,7 +1184,7 @@ var PANEL_SCRIPT = `(function () {
     var sb = document.getElementById('armorStartBtn'), cb = document.getElementById('armorCancelBtn');
     if (sb) { sb.disabled = running; sb.textContent = running ? '正在检测中…' : '开始检测'; }
     if (cb) cb.disabled = !running;
-    document.getElementById('armorHintLine').textContent = at.error ? ('错误：' + at.error) : (running ? '实时进度如下，每完成一题立即出结果；点「停止」可保留已完成部分。' : '提示：对比模式共调用模型 题数×2 次（并发 3），gpt-6.3 约 1–2 分钟。');
+    document.getElementById('armorHintLine').textContent = at.error ? ('错误：' + at.error) : (running ? '实时进度如下，每完成一题立即出结果；点「停止」可保留已完成部分。' : (prefVal ? '当前选择模型：' + prefVal + ' · 点「开始检测」立即执行' : '当前选择：跟随当前对话正在使用的模型 · 点「开始检测」自动识别（无需手动填写）'));
 
     var rep = running ? at.progress : (at.lastReport || at.progress);
     var pb = document.getElementById('armorProgressBox');
@@ -5341,6 +5341,7 @@ class PanelBridge {
           this.armorRunner.state.armorModelPref = v;
         await this.onPersistNow();
         this.pushUi();
+        this.onNotify?.(v ? `检测模型已选择：${v}` : "已选择「跟随当前对话模型」，开始检测时自动识别当前会话模型", { type: "success" });
         return { ok: true, value: v };
       },
       armorTestStart: (m) => {
@@ -6065,8 +6066,13 @@ class ArmorTestController {
       return { model: ref, label: ref };
     }
     const cur = await this.currentThreadModelFn();
-    if (cur)
-      return { model: cur, label: `${cur}（当前对话模型）` };
+    if (cur) {
+      let ref = cur;
+      try {
+        ref = normalizeModelRef(cur, this.status.models) || cur;
+      } catch {}
+      return { model: ref, label: `${cur}（当前对话模型）` };
+    }
     throw new Error("未获取到当前对话模型，请手动输入一个模型（如 auto/gpt-6.3-astra）");
   }
   async start(opts = {}) {
@@ -6182,7 +6188,7 @@ class ArmorTestController {
 // main.js
 var STORAGE_KEY = "delivery-guard-state-v2";
 var LEGACY_STORAGE_KEY = "delivery-guard-state-v1";
-var PLUGIN_VERSION = "1.11.3";
+var PLUGIN_VERSION = "1.11.4";
 var DEFAULT_FALLBACK_CORE = [
   "# 完整交付纪律（插件注入）",
   "- 直接给出完整可运行的实现，不用伪代码、TODO 或“其余略”代替。",
@@ -6210,6 +6216,23 @@ function setting(context, key, fallback) {
   } catch {
     return fallback;
   }
+}
+function extractThreadModel(t) {
+  if (!t || typeof t !== "object")
+    return "";
+  if (typeof t.model === "string" && t.model.trim())
+    return t.model.trim();
+  if (typeof t.modelId === "string" && t.modelId.trim())
+    return t.providerId ? `${t.providerId}:${t.modelId.trim()}` : t.modelId.trim();
+  if (t.model && typeof t.model === "object") {
+    const id = t.model.id || t.model.modelId;
+    const prov = t.model.providerId || t.model.provider;
+    if (id)
+      return prov ? `${prov}:${id}` : String(id);
+  }
+  if (t.metadata && typeof t.metadata.model === "string" && t.metadata.model.trim())
+    return t.metadata.model.trim();
+  return "";
 }
 function openExternalUrl(context, url) {
   if (typeof url !== "string" || !/^https?:\/\//i.test(url))
@@ -6444,11 +6467,22 @@ async function activate(context, overrides = {}) {
     currentThreadModelFn: async () => {
       try {
         const t = await context.chat.getActiveThread?.();
-        if (typeof t?.model === "string" && t.model.includes(":"))
-          return t.model;
-        if (t?.providerId && t?.modelId)
-          return `${t.providerId}:${t.modelId}`;
+        const m = extractThreadModel(t);
+        if (m)
+          return m;
       } catch {}
+      const tid = lastActiveThreadId || state.pinnedThreadId || await resolveThreadId().catch(() => null);
+      if (tid) {
+        try {
+          const httpFn = overrides.threadFetchImpl || globalThis.fetch.bind(globalThis);
+          const resp = await httpFn(`${almaBaseUrl}/api/threads/${encodeURIComponent(tid)}`, { signal: AbortSignal.timeout(6000) });
+          if (resp?.ok) {
+            const m = extractThreadModel(await resp.json());
+            if (m)
+              return m;
+          }
+        } catch {}
+      }
       return "";
     },
     onChange: () => bridge?.pushUi(),
@@ -6688,6 +6722,7 @@ async function activate(context, overrides = {}) {
   }, overrides.startupAlignMs ?? 600);
   return {
     mcpLinker,
+    armorRunner,
     async dispose() {
       if (disposed)
         return;
@@ -6710,6 +6745,7 @@ async function activate(context, overrides = {}) {
 }
 var main_default = activate;
 export {
+  extractThreadModel,
   main_default as default,
   activate
 };

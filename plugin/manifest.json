@@ -1,7 +1,7 @@
 {
   "id": "delivery-guard",
   "name": "Asuna工作台",
-  "version": "1.11.3",
+  "version": "1.11.4",
   "description": "Asuna工作台：小绿灯总控强化破甲核心与全局 MCP 联动、模型破甲实测对比、渗透目标向导、逆向/渗透预设与白板机工具补全。",
   "author": "Asuna (明日奈)",
   "homepage": "https://github.com/Minglink/dsh-infinite-gen-n",
@@ -20,7 +20,8 @@
     "process:spawn",
     "network:localhost",
     "network:fetch",
-    "system:openExternal"
+    "system:openExternal",
+    "chat:read"
   ],
   "activationEvents": [
     "onStartup"

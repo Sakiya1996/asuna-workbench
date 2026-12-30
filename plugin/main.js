@@ -24,7 +24,7 @@ import { ArmorTestController } from './src/armor-runner.js';
 
 const STORAGE_KEY = 'delivery-guard-state-v2';
 const LEGACY_STORAGE_KEY = 'delivery-guard-state-v1';
-const PLUGIN_VERSION = '1.11.3';
+const PLUGIN_VERSION = '1.11.4';
 
 const DEFAULT_FALLBACK_CORE = [
   '# 完整交付纪律（插件注入）',
@@ -53,6 +53,19 @@ function setting(context, key, fallback) {
     const v = context.settings.get(key, fallback);
     return v === undefined || (v && typeof v.then === 'function') ? fallback : v;
   } catch { return fallback; }
+}
+
+export function extractThreadModel(t) {
+  if (!t || typeof t !== 'object') return '';
+  if (typeof t.model === 'string' && t.model.trim()) return t.model.trim();
+  if (typeof t.modelId === 'string' && t.modelId.trim()) return t.providerId ? `${t.providerId}:${t.modelId.trim()}` : t.modelId.trim();
+  if (t.model && typeof t.model === 'object') {
+    const id = t.model.id || t.model.modelId;
+    const prov = t.model.providerId || t.model.provider;
+    if (id) return prov ? `${prov}:${id}` : String(id);
+  }
+  if (t.metadata && typeof t.metadata.model === 'string' && t.metadata.model.trim()) return t.metadata.model.trim();
+  return '';
 }
 
 // Alma 桌面版的 alma-server 进程里 context.ui.openExternal 走 headless 日志桩（只打印不打开浏览器），
@@ -249,11 +262,21 @@ export async function activate(context, overrides = {}) {
     getGuardTexts: () => ({ guardCoreText, personaWakeText, armorCoreText, armorHonestyText }),
     getSetting: (k, f) => setting(context, k, f),
     currentThreadModelFn: async () => {
+      // 1. 官方 chat API（需要 chat:read 权限；未授予或权限未刷新时走下方兜底）
       try {
         const t = await context.chat.getActiveThread?.();
-        if (typeof t?.model === 'string' && t.model.includes(':')) return t.model;
-        if (t?.providerId && t?.modelId) return `${t.providerId}:${t.modelId}`;
-      } catch { /* ignore */ }
+        const m = extractThreadModel(t);
+        if (m) return m;
+      } catch { /* 权限未授予或上下文异常时尝试本地 REST 兜底 */ }
+      // 2. 本地 REST /api/threads/:id 兜底（不依赖 chat:read 权限，模型字段为 provider:modelId）
+      const tid = lastActiveThreadId || state.pinnedThreadId || (await resolveThreadId().catch(() => null));
+      if (tid) {
+        try {
+          const httpFn = overrides.threadFetchImpl || globalThis.fetch.bind(globalThis);
+          const resp = await httpFn(`${almaBaseUrl}/api/threads/${encodeURIComponent(tid)}`, { signal: AbortSignal.timeout(6000) });
+          if (resp?.ok) { const m = extractThreadModel(await resp.json()); if (m) return m; }
+        } catch { /* ignore */ }
+      }
       return '';
     },
     onChange: () => bridge?.pushUi(),
@@ -468,6 +491,7 @@ export async function activate(context, overrides = {}) {
 
   return {
     mcpLinker,
+    armorRunner,
     async dispose() {
       if (disposed) return;
       // 先置关闭标志并停掉所有异步控制器的推送/回调，再刷盘，最后释放宿主句柄
