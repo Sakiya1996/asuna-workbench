@@ -92,7 +92,7 @@ export const PANEL_BODY = `<div class="topbar">
     <div class="card">
       <div class="sec-head"><div class="sec-title"><span class="sdot" id="absecDot"></span>AboutSecurity 知识库</div><span class="pill" id="absecStatePill">检测中…</span></div>
       <div class="sec-hint" id="absecCounts">正在读取本地服务状态…</div>
-      <div class="btn-row" style="margin-top:0"><button class="btn primary sm" id="absecStartBtn" data-act="absecStart">启动本地服务</button><button class="btn ghost sm" data-act="absecReconnect">重连 MCP</button><button class="btn ghost sm" data-act="integrationsRefresh">刷新状态</button></div>
+      <div class="btn-row" style="margin-top:0"><button class="btn primary sm" id="absecStartBtn" data-act="absecStart">启动本地服务</button><button class="btn sm" id="absecInstallBtn" data-act="absecInstall">一键部署 / 重装</button><button class="btn ghost sm" data-act="absecReconnect">重连 MCP</button><button class="btn ghost sm" data-act="integrationsRefresh">刷新状态</button></div>
     </div>
     <div class="card">
       <div class="sec-head"><div class="sec-title">搜索技能 / 漏洞 / 字典 / Payload</div></div>
@@ -203,9 +203,9 @@ export const PANEL_BODY = `<div class="topbar">
     </div>
 
     <div class="tool-row">
-      <div class="tool-top"><span class="control-label">2. 完整 JDK 21</span><span class="pill" id="st-jdk">未检测</span></div>
+      <div class="tool-top"><span class="control-label">2. 完整 JDK 25</span><span class="pill" id="st-jdk">未检测</span></div>
       <div class="tool-detail" id="dt-jdk">Ghidra 与 JADX 必需（且需含 javac / jdk.compiler）。默认走 Azul 官方 CDN 免 GitHub 限速。</div>
-      <div class="btn-row"><button class="btn sm" data-act="installTool" data-tool="jdk">一键安装 JDK 21</button></div>
+      <div class="btn-row"><button class="btn sm" data-act="installTool" data-tool="jdk">一键安装 JDK 25</button></div>
     </div>
 
     <div class="tool-row">

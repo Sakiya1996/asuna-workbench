@@ -32,14 +32,16 @@
 - **渗透页**：
   - **新手目标向导（顶部）**：不懂术语也能用，输入网址、登录页描述、`IP:端口`、产品名（Nacos、若依、泛微、宝塔等）或报错文本，自动识别目标、多路查库（带产品精确筛选与关键词别名接力防扑空），给出 1–2–3–4 照做步骤，点击资料原地展开详情；还能「一键交给明日奈开干」把整理好的目标与本地资料路径发到当前对话让 AI 执行。
   - 战术判分仪表（展示命中短语与 9 个细分攻防域）、6 套渗透战术预设库（支持自动预判与自定义）与场景一键查库。
-- **知识库页**：连接本地 AboutSecurity（context1337）知识库检索技能/Payload/字典/漏洞，字典支持大文件 64KB 分块快速翻页。
+- **知识库页**：连接本地 AboutSecurity（context1337）知识库检索技能/Payload/字典/漏洞，字典支持大文件 64KB 分块快速翻页。未部署服务的机器点「启动本地服务」会自动进入一键部署（下载经 SHA-256 校验的 Windows 预编译包 → 写入隐藏启动器 → 注册 `aboutsecurity` MCP → 拉起服务并验证健康状态），也可点击「一键部署 / 重装」手动触发。
 - **逆向配置页**：引擎运行参数（`REA_ANALYSIS_PROVIDER`、JADX 堆内存与并发核数）、引擎路径绑定、逆向工作流预设（含按目标类型自动预判）、**白板机工具链一键补全**（REA CLI+配套技能自动对齐、完整 JDK、JADX Bridge 官方哈希校验、Ghidra 在线多源或本地 zip 导入、ADB、Frida）及 IDA Provider 插件桥一键接入。
 
 ## 四、外部服务依赖说明（诚实说明）
 
 - **必装前提**：Alma（自带 Node 24 运行时与内置 uv，脚本会自动调用，无需单独装 Node/Python）。
-- **REA 逆向引擎**：白板机可直接在面板「逆向配置」页点「REA CLI 一键安装」（走 npmmirror 加速并自动注册 Alma MCP、同步对应版本技能）；Ghidra、JDK、JADX Bridge、ADB、Frida 均可在同页一键安装。
-- **AboutSecurity 知识库（可选增强）**：面板搜索与自动查库依赖本机的 **context1337** 本地服务（默认 `127.0.0.1:1337`）。若目标机器未部署该服务，知识库功能会明确提示离线而不会报错崩溃；逆向工具补全与守卫功能不受影响。如已部署在非默认目录，可通过环境变量 `ABSEC_HOME` / `ABSEC_DATA_DIR` / `ABSEC_VBS` 指定位置。关于 MCP 全局的 `aboutsecurity` / `rea` 条目，若由外部工具预先配置，小绿灯联动恢复时也会沿用同一配置结构。
+- **REA 逆向引擎**（上游 [`morluto/rea`](https://github.com/morluto/rea)，npm 包 `rea-agents`）：白板机可直接在面板「逆向配置」页点「REA CLI 一键安装」（走 npmmirror 加速并自动注册 Alma MCP、同步对应版本技能，安装完成后无需重载插件即可直接跑通 doctor）；Ghidra、JDK、JADX Bridge、ADB、Frida 均可在同页一键安装。插件按以下优先级动态解析 `rea.mjs`（每次都校验文件真实存在，不会把失效路径传给 node）：显式配置 / `REA_SCRIPT_PATH` → `mcp.json` 中真实存在的 `mcpServers.rea.args` → 托管工具链目录 `%LOCALAPPDATA%\AsunaToolchain\rea-cli`（与一键安装目录一致）→ Hermes / DSH 等常见安装目录。若全部找不到，doctor 会直接给出可操作的安装提示，而不是报 `Cannot find module`。另外：
+  - **doctor 环境一致**：`ReaService` 执行 `--version` / `doctor` 时会合并 `mcp.json` 中 `mcpServers.rea.env`（`REA_JADX_MCP_JAR`、`JAVA_HOME`、`GHIDRA_INSTALL_DIR` 等），不会出现「桥接已安装但 doctor 报未配置」；一键 JDK 安装升级至 **JDK 25**（匹配 Ghidra 12.2+ 要求）并写入 `JAVA_HOME` 绕开失效的系统 `javapath`，下载带断流自动重试。
+  - **换机自愈**：插件加载时若发现 `mcp.json` 已有 `rea` 条目但其 `rea.mjs` 路径失效，会自动改用本机已安装的 `rea.mjs` 更新配置（保留原 `env`）并重连。
+- **AboutSecurity 知识库（可选增强）**：面板搜索与自动查库依赖本机的 **context1337** 本地服务（上游 [`wgpsec/context1337`](https://github.com/wgpsec/context1337)，数据源 [`wgpsec/AboutSecurity`](https://github.com/wgpsec/AboutSecurity)，默认 `127.0.0.1:1337`）。**新机器无需手动部署 Go/Docker**：点击「启动本地服务」（未检测到启动器时自动部署）或「一键部署 / 重装」，会从本仓库 Release `context1337-win-x64-v0.9.2` 下载预编译 Windows x64 包（含 `absec.exe` 与 `data/builtin.db` 等索引，内置 SHA-256 校验与多镜像源），解压到 `%LOCALAPPDATA%\context1337`，自动生成 `context1337-hidden.vbs` 隐藏启动器，自动注册 Alma 的 `aboutsecurity` MCP（`http://127.0.0.1:1337/mcp`）并拉起服务。已部署在自定义目录的也可通过 `ABSEC_HOME` / `ABSEC_DATA_DIR` / `ABSEC_VBS` / `ABSEC_EXE` 指定位置；若只找到 `absec.exe` 没有 VBS 也会直接隐藏拉起。关于 MCP 全局的 `aboutsecurity` / `rea` 条目，若由外部工具预先配置，小绿灯联动恢复时也会沿用同一配置结构。
 - **IDA Provider（可选）**：需本机已安装 IDA Pro / IDA Free 9.0+，在面板一键安装插件桥后在 IDA 内按 `Ctrl+Alt+M` 启动桥服务。
 
 ## 五、开发与打包（给贡献者）

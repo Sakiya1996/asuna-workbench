@@ -118,6 +118,9 @@ export const PANEL_SCRIPT = `(function () {
     pill.textContent = ab.online ? (mcpOk ? '运行中 · MCP 已连接' : '服务在线 · MCP 待重连') : '服务未运行';
     document.getElementById('absecCounts').textContent = ab.stats ? ab.stats.skills + ' 技能 · ' + ab.stats.dicts + ' 字典 · ' + ab.stats.payloads + ' 载荷 · ' + ab.stats.vulns + ' 漏洞' : '本地 context1337 服务未响应（可一键启动）';
     document.getElementById('absecStartBtn').style.display = ab.online ? 'none' : '';
+    document.getElementById('absecInstallBtn').style.display = ab.online ? 'none' : '';
+    var absecTask = state.installTask || {};
+    document.querySelectorAll('[data-act="absecInstall"]').forEach(function (b) { b.disabled = !!absecTask.running; });
     var as = state.absecSearch || { items: [] };
     var q = document.getElementById('absecQuery'), tp = document.getElementById('absecType');
     if (document.activeElement !== q) q.value = as.query || '';
@@ -511,11 +514,13 @@ export const PANEL_SCRIPT = `(function () {
     if (act === 'saveReverseProfile') msg.value = document.getElementById('revProfileSelect').value;
     if (act === 'bindPaths') { msg.ghidraDir = document.getElementById('bindGhidraInput').value.trim(); msg.jdkDir = document.getElementById('bindJdkInput').value.trim(); msg.jadxJar = document.getElementById('bindJadxInput').value.trim(); msg.wiresharkDir = document.getElementById('bindTsharkInput').value.trim(); }
     if (act === 'installTool') {
+      msg.tool = t.getAttribute('data-tool') || '';
       msg.version = document.getElementById('reaVerInput').value.trim() || '6.5.0';
       msg.registry = document.getElementById('reaRegSelect').value;
     }
     if (act === 'installLocalTool') {
-      msg.path = t.getAttribute('data-tool') === 'jadxBridge' ? document.getElementById('localJadxInput').value.trim() : document.getElementById('localGhZipInput').value.trim();
+      msg.tool = t.getAttribute('data-tool') || '';
+      msg.path = msg.tool === 'jadxBridge' ? document.getElementById('localJadxInput').value.trim() : document.getElementById('localGhZipInput').value.trim();
     }
     if (act === 'armorPickModel') { var mi = document.getElementById('armorModelInput'); if (mi) mi.value = t.getAttribute('data-value') || ''; return; }
     if (act === 'armorViewRaw') { armorOpenRawKey = t.getAttribute('data-key') || ''; renderArmorTest(); return; }

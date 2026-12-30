@@ -76,7 +76,9 @@ test('AbsecService ensureRunning single-flight (concurrent calls spawn VBS only 
     setTimeout(() => { online = true; }, 15);
     return { unref() {} };
   };
-  const svc = new AbsecService({ fetchImpl: fakeFetch, spawnImpl, sleep: () => new Promise((r) => setTimeout(r, 8)) });
+  const vbsPath = path.resolve('fake-sf', 'context1337-hidden.vbs');
+  const fakeFs = { existsSync: (p) => p === vbsPath, readFileSync: () => '', promises: fs.promises };
+  const svc = new AbsecService({ vbsPath, fs: fakeFs, fetchImpl: fakeFetch, spawnImpl, sleep: () => new Promise((r) => setTimeout(r, 8)) });
   const [a, b, c] = await Promise.all([svc.ensureRunning(true), svc.ensureRunning(true), svc.ensureRunning(true)]);
   assert.deepEqual([a, b, c], [true, true, true]);
   assert.equal(spawnCount, 1, 'only one launcher spawned despite concurrent calls');
@@ -89,7 +91,9 @@ test('ReaService runDoctor single-flight across concurrent callers', async () =>
     await new Promise((r) => setTimeout(r, 25));
     return { stdout: JSON.stringify({ checks: [{ name: 'node', ok: true, detail: '24.0.0' }], providerInspections: [] }) };
   };
-  const svc = new ReaService({ execImpl });
+  const reaScript = path.resolve('fake-sf', 'rea.mjs');
+  const fakeFs = { existsSync: (p) => p === reaScript, readFileSync: () => { throw new Error('ENOENT'); } };
+  const svc = new ReaService({ reaScript, fs: fakeFs, mcpJsonPath: path.resolve('fake-sf', 'no-mcp.json'), execImpl });
   const [r1, r2] = await Promise.all([svc.runDoctor(true), svc.runDoctor(true)]);
   assert.equal(execCount, 1, 'doctor executed only once');
   assert.equal(r1, r2, 'same cached object shared');

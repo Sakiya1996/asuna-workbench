@@ -6,7 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { downloadWithFallback } from './download.js';
 import { mergeReaEnv } from './tool-installer.js';
@@ -22,6 +22,15 @@ export const JADX_OFFICIAL = Object.freeze({
   tag: 'v0.7.1',
   name: 'jadx-headless-mcp-0.7.1-all.jar',
   browserUrl: 'https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.7.1/jadx-headless-mcp-0.7.1-all.jar',
+});
+
+// context1337 Windows x64 预编译包（由发行方在 Release 中提供，含 absec.exe 与 data/builtin.db 等索引数据）
+// sha256 在打包发布时同步更新，用于下载完整性校验（留空则跳过哈希比对）。
+export const ABSEC_WIN_BUNDLE = Object.freeze({
+  tag: 'context1337-win-x64-v0.9.2',
+  name: 'context1337-windows-x64.zip',
+  browserUrl: 'https://github.com/Sakiya1996/asuna-workbench/releases/download/context1337-win-x64-v0.9.2/context1337-windows-x64.zip',
+  sha256: '2fe98e96ca817593fe78c9c25bb7f67f0e0d6cd0c0da14f25c7d55116ac277b2',
 });
 
 export const GOOGLE_PLATFORM_TOOLS_URL = 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip';
@@ -75,6 +84,8 @@ export class BootstrapService {
     this.fsPromises = opts.fsPromises || fs.promises;
     this.execImpl = opts.execImpl || execFileAsync;
     this.sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.reaService = opts.reaService || null;
+    this.absecService = opts.absecService || null;
     this.nodeExe = opts.nodeExe || (fs.existsSync(DEFAULT_NODE_EXE) ? DEFAULT_NODE_EXE : process.execPath);
     this.uvExe = opts.uvExe || (fs.existsSync(ALMA_BUNDLED_UV) ? ALMA_BUNDLED_UV : 'uv');
     this.tarExe = opts.tarExe || TAR_EXE;
@@ -116,6 +127,7 @@ export class BootstrapService {
         } catch { /* keep polling */ }
       }
     }
+    this.reaService?.setExtraEnv?.(env);
     return env;
   }
 
@@ -304,15 +316,107 @@ export class BootstrapService {
       skillMsg = `已同步配套技能到 ${targetSkill}（旧技能已备份）`;
     }
 
+    this.reaService?.setReaScript?.(reaScript);
     await this.fetchImpl(`${this.almaBaseUrl}/api/mcp-client/reconnect/rea`, { method: 'POST' }).catch(() => {});
     onProgress?.({ label: `REA MCP 已指向新版本并请求重连；${skillMsg}`, percent: 100 });
     return { ok: true, reaScript, version, skillMsg };
   }
 
-  // 2. 一键安装完整 JDK 21（Azul Zulu 官方 CDN 实测 ~1.1MB/s，免 GitHub 限速）
+  // 1.5 一键部署 context1337（AboutSecurity 本地知识库服务）：解压预编译包 → 写隐藏启动 VBS → 注册 MCP → 拉起服务
+  async installAbsec({ url = '', localZipPath = '', destDir = '', force = false } = {}, onProgress = () => {}) {
+    const baseDir = destDir || process.env.ABSEC_HOME || path.join(ALMA_LOCAL, 'context1337');
+    const dataDir = path.join(baseDir, 'data');
+    const exePath = path.join(baseDir, 'absec.exe');
+    const vbsPath = path.join(baseDir, 'context1337-hidden.vbs');
+    await this.fsPromises.mkdir(baseDir, { recursive: true });
+
+    const hasFiles = (await existsAsync(this.fsPromises, exePath)) && (await existsAsync(this.fsPromises, path.join(dataDir, 'builtin.db')));
+    if (!hasFiles || force || localZipPath) {
+      let zipPath = localZipPath;
+      if (!zipPath) {
+        zipPath = path.join(this.root, 'downloads', ABSEC_WIN_BUNDLE.name);
+        const primary = url || ABSEC_WIN_BUNDLE.browserUrl;
+        const sources = [
+          { label: 'GitHub Release', url: primary },
+          { label: 'ghfast 加速镜像', url: `https://ghfast.top/${primary}` },
+          { label: 'gh-proxy 加速镜像', url: `https://gh-proxy.com/${primary}` },
+        ];
+        await downloadWithFallback({
+          sources, destPath: zipPath, fetchImpl: this.fetchImpl, fsPromises: this.fsPromises, stallMs: 60000,
+          onProgress: (p) => {
+            if (p.phase === 'downloading') {
+              const pct = p.total ? Math.round((p.received / p.total) * 50) : 5;
+              onProgress({ label: `下载 AboutSecurity 知识库包：${(p.received / 1048576).toFixed(1)} / ${p.total ? (p.total / 1048576).toFixed(0) : '?'} MB`, percent: pct });
+            } else onProgress({ label: p.message || `连接 ${p.sourceLabel}…`, percent: 2 });
+          },
+        });
+        if (ABSEC_WIN_BUNDLE.sha256 && !(await sha256File(zipPath) === ABSEC_WIN_BUNDLE.sha256)) {
+          await this.fsPromises.rm(zipPath, { force: true }).catch(() => {});
+          throw new Error('context1337 知识库包 SHA-256 校验失败，已删除损坏压缩包');
+        }
+      }
+      onProgress({ label: `正在解压知识库到 ${baseDir}…`, percent: 55 });
+      await this.extractArchive(zipPath, baseDir, onProgress);
+      if (!localZipPath) await this.fsPromises.rm(zipPath, { force: true }).catch(() => {});
+      if (!(await existsAsync(this.fsPromises, exePath))) throw new Error('解压后未找到 absec.exe（压缩包根目录需直接包含 absec.exe 与 data/）');
+    }
+
+    if (!(await existsAsync(this.fsPromises, vbsPath))) {
+      const vbs = [
+        'Option Explicit',
+        'Dim sh, fso, baseDir, exePath, dataDir, logPath, cmd',
+        'Set sh = CreateObject("WScript.Shell")',
+        'Set fso = CreateObject("Scripting.FileSystemObject")',
+        'baseDir = fso.GetParentFolderName(WScript.ScriptFullName)',
+        'exePath = baseDir & "\\absec.exe"',
+        'dataDir = baseDir & "\\data"',
+        'logPath = baseDir & "\\context1337.log"',
+        'cmd = "cmd.exe /c """ & Chr(34) & exePath & Chr(34) & " serve --port 1337 --data-dir " & Chr(34) & dataDir & Chr(34) & " >> " & Chr(34) & logPath & Chr(34) & " 2>&1"""',
+        'sh.Run cmd, 0, False',
+        '',
+      ].join('\r\n');
+      await this.fsPromises.writeFile(vbsPath, vbs, 'utf8');
+    }
+
+    onProgress({ label: '正在注册 aboutsecurity MCP 并启动本地服务…', percent: 75 });
+    const baseUrl = this.absecService?.baseUrl || process.env.ABSEC_BASE_URL || 'http://127.0.0.1:1337';
+    try {
+      const raw = this.readMcpJson();
+      if (!raw.mcpServers?.aboutsecurity) {
+        await this.fetchImpl(`${this.almaBaseUrl}/api/mcp-servers`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'aboutsecurity', config: { url: `${baseUrl.replace(/\/+$/, '')}/mcp`, transport: 'streamable-http' } }),
+        });
+      }
+    } catch { /* 注册失败时后续 reconnect 或面板重连仍可补登 */ }
+
+    let online = false;
+    if (this.absecService) {
+      this.absecService.vbsPath = vbsPath;
+      this.absecService.dataDir = dataDir;
+      online = await this.absecService.ensureRunning(true);
+      await this.reaService?.ensureAboutsecurityMcp?.(baseUrl);
+      await this.reaService?.reconnectMcp?.('aboutsecurity');
+    } else {
+      try {
+        const child = spawn('wscript.exe', [vbsPath], { detached: true, stdio: 'ignore', windowsHide: true });
+        child.unref?.();
+      } catch { /* ignore */ }
+      for (let i = 0; i < 20 && !online; i++) {
+        await this.sleep(500);
+        try { const r = await this.fetchImpl(`${baseUrl.replace(/\/+$/, '')}/api/health`); online = Boolean(r.ok); } catch { /* retry */ }
+      }
+      await this.fetchImpl(`${this.almaBaseUrl}/api/mcp-client/reconnect/aboutsecurity`, { method: 'POST' }).catch(() => {});
+    }
+    onProgress({ label: online ? 'AboutSecurity 本地服务与 MCP 已就绪' : '知识库文件已部署，但服务未在预期时间内上线，请查看安装目录 context1337.log', percent: 100 });
+    if (!online) throw new Error('知识库已部署到 ' + baseDir + '，但服务 10 秒内未响应 /api/health（请检查端口 1337 占用或查看 context1337.log）');
+    return { ok: true, home: baseDir, vbsPath, dataDir, online };
+  }
+
+  // 2. 一键安装完整 JDK 25（Azul Zulu 官方 CDN 实测 ~1.1MB/s，免 GitHub 限速）
   async installJdk(onProgress) {
-    onProgress?.({ label: '查询 Azul Zulu JDK 21 官方 CDN 包信息…', percent: 3 });
-    const api = 'https://api.azul.com/metadata/v1/zulu/packages/?java_version=21&os=windows&arch=x64&archive_type=zip&java_package_type=jdk&release_status=ga&latest=true&page_size=20';
+    onProgress?.({ label: '查询 Azul Zulu JDK 25 官方 CDN 包信息…', percent: 3 });
+    const api = 'https://api.azul.com/metadata/v1/zulu/packages/?java_version=25&os=windows&arch=x64&archive_type=zip&java_package_type=jdk&release_status=ga&latest=true&page_size=20';
     const resp = await this.fetchImpl(api, { signal: AbortSignal.timeout(20000) });
     if (!resp.ok) throw new Error(`Azul 元数据接口失败：HTTP ${resp.status}`);
     const list = await resp.json();
@@ -320,22 +424,26 @@ export class BootstrapService {
       const u = String(x.download_url || '');
       return u.endsWith('.zip') && !/crac|-fx/i.test(u);
     });
-    if (!pkg) throw new Error('Azul 返回列表中没有标准 Zulu JDK 21 zip 包');
+    if (!pkg) throw new Error('Azul 返回列表中没有标准 Zulu JDK 25 zip 包');
 
-    const zipPath = path.join(this.root, 'jdk21.zip');
+    const zipPath = path.join(this.root, 'jdk25.zip');
     await this.fsPromises.mkdir(this.root, { recursive: true });
     await downloadWithFallback({
-      sources: [{ label: 'Azul Zulu CDN', url: pkg.download_url }],
+      sources: [
+        { label: 'Azul Zulu CDN', url: pkg.download_url },
+        { label: 'Azul Zulu CDN（断流重试 1）', url: pkg.download_url },
+        { label: 'Azul Zulu CDN（断流重试 2）', url: pkg.download_url },
+      ],
       destPath: zipPath, fetchImpl: this.fetchImpl, fsPromises: this.fsPromises, stallMs: 60000,
       onProgress: (p) => {
         if (p.phase === 'downloading') {
           const pct = p.total ? Math.round((p.received / p.total) * 60) : 20;
-          onProgress?.({ label: `下载 JDK 21：${(p.received / 1048576).toFixed(1)} / ${p.total ? (p.total / 1048576).toFixed(0) : '?'} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: pct });
+          onProgress?.({ label: `下载 JDK 25：${(p.received / 1048576).toFixed(1)} / ${p.total ? (p.total / 1048576).toFixed(0) : '?'} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: pct });
         } else onProgress?.({ label: p.message || `连接 ${p.sourceLabel}…`, percent: 2 });
       },
     });
 
-    const extractTo = path.join(this.root, 'jdk', `zulu21-${Date.now()}`);
+    const extractTo = path.join(this.root, 'jdk', `zulu25-${Date.now()}`);
     await this.extractArchive(zipPath, extractTo, onProgress);
     const jdkDir = await findDirMatching(this.fsPromises, extractTo, async (d) =>
       (await existsAsync(this.fsPromises, path.join(d, 'bin', 'java.exe'))) &&
@@ -345,7 +453,7 @@ export class BootstrapService {
     onProgress?.({ label: '写入 JAVA_HOME 与 JDK bin PATH，并重启 REA MCP…', percent: 88 });
     await this.updateReaEnv({ JAVA_HOME: jdkDir });
     try { await this.fsPromises.unlink(zipPath); } catch { /* cleanup zip after success */ }
-    onProgress?.({ label: `JDK 21 就绪：${jdkDir}`, percent: 100 });
+    onProgress?.({ label: `JDK 25 就绪：${jdkDir}`, percent: 100 });
     return { ok: true, path: jdkDir };
   }
 
@@ -521,7 +629,7 @@ export class BootstrapService {
 
     const steps = [
       { key: 'reaCli', label: 'REA CLI 与配套技能', skip: cur.reaCli.ready, run: (p) => this.installReaCli({ version: reaVersion || '6.5.0' }, p) },
-      { key: 'jdk', label: '完整 JDK 21', skip: cur.jdk.ready, run: (p) => this.installJdk(p) },
+      { key: 'jdk', label: '完整 JDK 25', skip: cur.jdk.ready, run: (p) => this.installJdk(p) },
       { key: 'adb', label: 'ADB platform-tools', skip: cur.adb.ready && !cur.adb.brokenEnv, run: (p) => this.installAdb(p) },
       { key: 'frida', label: 'Frida Python 工具链', skip: cur.frida.ready, run: (p) => this.installFrida(p) },
       { key: 'jadxBridge', label: 'JADX Bridge 0.7.1', skip: cur.jadxBridge.ready, run: (p) => this.installJadxBridge({ mode: 'online' }, p) },
