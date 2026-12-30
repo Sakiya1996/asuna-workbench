@@ -266,7 +266,7 @@ export const PANEL_BODY = `<div class="topbar">
 <div class="page" id="page-pentest">
   <div class="card">
     <div class="sec-head"><div class="sec-title">新手目标向导 · 根据目标对象自动选</div><span class="pill ok">小白首选 · 自动开灯</span></div>
-    <div class="sec-hint">不用懂专业术语！把网址、登录页、IP:端口、产品名或报错直接粘进来，自动帮你认目标、多路查库、排好照做步骤。</div>
+    <div class="sec-hint">不用懂专业术语！把网址、登录页、IP:端口、产品名或报错直接粘进来，自动做现场指纹探测，并让 AI 按目标真实机制挑选技能/漏洞/字典与工具、生成定制步骤。</div>
     <textarea class="textarea" id="targetGuideInput" style="min-height:68px;margin-top:4px" placeholder="例1：http://192.168.1.100:8080/login 有个登录框&#10;例2：192.168.1.20:6379 或 直接写 6379&#10;例3：Nacos、若依、泛微OA、宝塔面板&#10;例4：粘贴页面上的报错文字（如 SQL syntax...）"></textarea>
     <div class="hot-chips">
       <button class="hot-chip" data-act="targetGuideDemo" data-value="http://192.168.1.100:8080/login 有个登录框">示例：登录后台</button>
@@ -276,7 +276,7 @@ export const PANEL_BODY = `<div class="topbar">
       <button class="hot-chip" data-act="targetGuideDemo" data-value="若依框架">示例：若依框架</button>
     </div>
     <div class="btn-row">
-      <button class="btn primary" id="targetGuideSearchBtn" data-act="targetGuideSearch">自动识别目标并查库</button>
+      <button class="btn primary" id="targetGuideSearchBtn" data-act="targetGuideSearch">AI 分析目标并选技能/工具</button>
       <span class="sec-hint" style="margin:0;align-self:center">未开灯时会自动点亮小绿灯</span>
     </div>
     <div id="guideSummaryBox"></div>

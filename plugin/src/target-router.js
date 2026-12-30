@@ -264,13 +264,13 @@ export function analyzeTargetObject(rawInput) {
 // 组装一键交给明日奈执行的自然语言提示（长度受控，字典优先给本地路径不占上下文）
 export function buildHandoffPrompt(analysis, groupResults, detailSnippets = []) {
   const lines = [
-    `帮我处理这个渗透目标（新手引导已自动分析并查好资料）：`,
+    `帮我处理这个渗透目标（新手引导已做本地初步识别并查好资料，请发挥你的专业判断，不要机械照套模板）：`,
     `- 我的原始描述：${analysis.input}`,
-    `- 识别结果：${analysis.targetLabel}`,
+    `- 初步识别结果：${analysis.targetLabel}`,
     analysis.params?.length ? `- 重点参数：${analysis.params.join('、')}` : '',
     '',
-    `请按下面顺序帮我一步步做（先解释一句你要做什么，再给可复现的命令或结果，不要只给抽象理论；用本机工具时注意 httpx 命令行用 pd-httpx、sqlmap 加 --batch）：`,
-    ...analysis.steps.map((s, i) => `${i + 1}. ${s}`),
+    `请自主结合目标真实指纹、页面 JS/接口机制与已查到的资料制定验证方案，不要一上来就盲目弱口令爆破或套 SQL 注入模板（例如自定义加密哈希登录、特定固件/CMS 应优先分析真实请求与已知漏洞；工具方面 httpx 命令行若使用请写 pd-httpx，sqlmap 加 --batch 并设超时）：`,
+    ...analysis.steps.map((s, i) => `${i + 1}. 本地参考思路（可调整或跳过不适用项）：${s}`),
   ].filter(Boolean);
 
   // 附上查到的最有价值的资料入口（本地绝对路径让 AI 自己用工具读，避免塞爆上下文）

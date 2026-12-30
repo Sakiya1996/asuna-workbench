@@ -268,12 +268,32 @@ export const PANEL_SCRIPT = `(function () {
       sumHtml += '<div class="provider-box" style="margin-top:10px;border-color:var(--ok-line);background:var(--ok-tint)">';
       sumHtml += '<div class="pills"><span class="pill ok">识别为：' + esc(a.targetLabel) + '</span>' + (a.port ? '<span class="pill">端口 ' + a.port + '</span>' : '') + (a.params && a.params.length ? '<span class="pill warn">参数：' + esc(a.params.join('、')) + '</span>' : '') + '</div>';
       sumHtml += '<div style="font-size:12px;margin-top:7px;line-height:1.55">' + esc(a.plainSummary) + '</div>';
+      if (tg.fingerprint && tg.fingerprint.probed) {
+        sumHtml += '<div class="mono-sm" style="margin-top:6px">现场探测：HTTP ' + esc(tg.fingerprint.status || '?') + ' · ' + esc(tg.fingerprint.title || tg.fingerprint.summary || '') + (tg.fingerprint.endpoints && tg.fingerprint.endpoints.length ? ' · 登录/接口：' + esc(tg.fingerprint.endpoints.slice(0, 2).join('、')) : '') + '</div>';
+      } else if (tg.fingerprint && tg.fingerprint.probed === false) {
+        sumHtml += '<div class="mono-sm" style="margin-top:6px">现场探测：' + esc(tg.fingerprint.error || '目标未连通') + '（仍可结合文字描述与资料库分析）</div>';
+      }
       sumHtml += '</div>';
-      sumHtml += '<div class="sec-title" style="margin:10px 0 4px">新手照做步骤（按顺序来）</div>';
-      sumHtml += '<ol style="margin:4px 0 8px 18px;padding:0;font-size:12px;line-height:1.6">' + (a.steps || []).map(function (s) { return '<li style="margin-bottom:4px">' + esc(s) + '</li>'; }).join('') + '</ol>';
-      sumHtml += '<div class="btn-row" style="margin-top:4px">';
+      if (tg.aiPlan && tg.planSource === 'ai') {
+        var ap = tg.aiPlan;
+        sumHtml += '<div class="provider-box" style="margin-top:8px;border-color:var(--ok-line);background:var(--ok-tint)">';
+        sumHtml += '<div class="pills" style="margin-bottom:6px"><span class="pill ok">AI 定制方案</span>' + (ap.skipBruteForce ? '<span class="pill warn">免盲目爆破</span>' : '') + '<span class="pill">精选资料 ' + (ap.selectedIds ? ap.selectedIds.length : 0) + ' 项</span>' + (tg.aiModel ? '<span class="pill">' + esc(String(tg.aiModel).split(':').pop()) + '</span>' : '') + '</div>';
+        sumHtml += '<div style="font-size:12.5px;font-weight:600;margin-bottom:6px">' + esc(ap.targetSummary) + '</div>';
+        if (ap.recommendedTools && ap.recommendedTools.length) sumHtml += '<div class="pills" style="margin-bottom:6px">' + ap.recommendedTools.map(function (t) { return '<span class="tag">' + esc(t) + '</span>'; }).join('') + '</div>';
+        sumHtml += '<ol style="margin:4px 0 8px 18px;padding:0;font-size:12px;line-height:1.6">' + (ap.steps || []).map(function (s) { return '<li style="margin-bottom:4px">' + esc(s) + '</li>'; }).join('') + '</ol>';
+        if (ap.selectedItems && ap.selectedItems.length) {
+          sumHtml += '<div class="mono-sm" style="margin-bottom:4px">AI 选用的资料（点名称可看详情）：</div>';
+          sumHtml += '<div class="pills" style="flex-wrap:wrap">' + ap.selectedItems.map(function (it) { return '<span class="pill" style="cursor:pointer" data-act="targetGuideDetail" data-id="' + esc(it.id) + '">' + esc(it.name) + '</span>'; }).join('') + '</div>';
+        }
+        sumHtml += '</div>';
+      } else {
+        sumHtml += '<div class="sec-title" style="margin:10px 0 4px">本地参考思路（非强制模板，交给 AI 后可自主调整）</div>';
+        sumHtml += '<ol style="margin:4px 0 8px 18px;padding:0;font-size:12px;line-height:1.6">' + (a.steps || []).map(function (s) { return '<li style="margin-bottom:4px">' + esc(s) + '</li>'; }).join('') + '</ol>';
+      }
+      if (tg.planNote) sumHtml += '<div class="mono-sm" style="margin-top:4px;color:var(--muted)">' + esc(tg.planNote) + '</div>';
+      sumHtml += '<div class="btn-row" style="margin-top:6px">';
       if (a.tacticKey) sumHtml += '<button class="btn ghost sm" data-act="targetGuideApplyTactic" data-value="' + esc(a.tacticKey) + '">套用推荐渗透打法预设</button>';
-      sumHtml += '<button class="btn primary" data-act="targetGuideHandoff"' + (tg.sending ? ' disabled' : '') + '>' + (tg.sending ? '正在发送…' : '交给明日奈直接开干（发到当前对话）') + '</button>';
+      sumHtml += '<button class="btn primary" data-act="targetGuideHandoff"' + (tg.sending ? ' disabled' : '') + '>' + (tg.sending ? '正在发送…' : (tg.planSource === 'ai' ? '按 AI 方案交给明日奈开干' : '交给明日奈直接开干（发到当前对话）')) + '</button>';
       sumHtml += '</div>';
       sumHtml += '<div class="sec-hint" style="margin-top:4px;margin-bottom:0">「开干」会把目标、查到的资料与本地字典路径整理成一条任务发给当前聊天，让模型真正执行一轮回复。</div>';
       if (tg.sendStatus) sumHtml += '<div class="alert ' + (tg.sendTone === 'ok' ? 'ok' : tg.sendTone === 'err' ? 'err' : '') + '" style="margin-top:8px;margin-bottom:0">' + esc(tg.sendStatus) + '</div>';
@@ -281,7 +301,7 @@ export const PANEL_SCRIPT = `(function () {
     document.getElementById('guideSummaryBox').innerHTML = sumHtml;
 
     var groupsHtml = '';
-    if (tg.loading) groupsHtml += '<div class="sec-hint">正在同时并行检索「技能 / 漏洞 / 字典」库，请稍等一两秒…</div>';
+      if (tg.loading) groupsHtml += '<div class="sec-hint">' + (tg.planNote ? esc(tg.planNote) : '正在并行探测指纹并检索「技能 / 漏洞 / 字典」库…') + '</div>';
     for (var gi = 0; gi < (tg.groups || []).length; gi++) {
       var g = tg.groups[gi];
       groupsHtml += '<div class="provider-box"><div class="sec-head" style="margin-bottom:6px"><div class="sec-title">' + esc(g.label) + '</div><span class="pill">命中 ' + (g.total || 0) + ' 条</span></div><div class="mono-sm" style="margin-bottom:6px">' + esc(g.reason) + (g.query ? ' · 关键词：' + esc(g.query) : '') + '</div>';

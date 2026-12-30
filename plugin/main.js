@@ -24,7 +24,7 @@ import { ArmorTestController } from './src/armor-runner.js';
 
 const STORAGE_KEY = 'delivery-guard-state-v2';
 const LEGACY_STORAGE_KEY = 'delivery-guard-state-v1';
-const PLUGIN_VERSION = '1.11.4';
+const PLUGIN_VERSION = '1.12.0';
 
 const DEFAULT_FALLBACK_CORE = [
   '# 完整交付纪律（插件注入）',
@@ -195,6 +195,23 @@ export async function activate(context, overrides = {}) {
     onUpdate: (always) => { if (always) bridge.pushUi(); else if (bridge.panelVisible) bridge.pushUi(); },
   });
 
+  const resolveCurrentThreadModelFn = async () => {
+    try {
+      const t = await context.chat.getActiveThread?.();
+      const m = extractThreadModel(t);
+      if (m) return m;
+    } catch { /* 权限未授予或上下文异常时尝试本地 REST 兜底 */ }
+    const tid = lastActiveThreadId || state.pinnedThreadId || (await resolveThreadId().catch(() => null));
+    if (tid) {
+      try {
+        const httpFn = overrides.threadFetchImpl || globalThis.fetch.bind(globalThis);
+        const resp = await httpFn(`${almaBaseUrl}/api/threads/${encodeURIComponent(tid)}`, { signal: AbortSignal.timeout(6000) });
+        if (resp?.ok) { const m = extractThreadModel(await resp.json()); if (m) return m; }
+      } catch { /* ignore */ }
+    }
+    return '';
+  };
+
   const guide = new TargetGuideController({
     absecService: absecSvc,
     onChange: () => bridge.pushUi(),
@@ -203,6 +220,11 @@ export async function activate(context, overrides = {}) {
     resolveThreadId: () => resolveThreadId(),
     sendThreadFn,
     onAfterSearch: () => view.refreshStatus(),
+    aiModelFn: overrides.currentThreadModelFn || resolveCurrentThreadModelFn,
+    aiFetchImpl: overrides.aiFetchImpl || null,
+    almaBaseUrl,
+    probeFn: overrides.probeFn,
+    aiTimeoutMs: overrides.aiTimeoutMs || 45000,
   });
 
   const jobs = new JobRunner({
@@ -261,24 +283,7 @@ export async function activate(context, overrides = {}) {
     state,
     getGuardTexts: () => ({ guardCoreText, personaWakeText, armorCoreText, armorHonestyText }),
     getSetting: (k, f) => setting(context, k, f),
-    currentThreadModelFn: async () => {
-      // 1. 官方 chat API（需要 chat:read 权限；未授予或权限未刷新时走下方兜底）
-      try {
-        const t = await context.chat.getActiveThread?.();
-        const m = extractThreadModel(t);
-        if (m) return m;
-      } catch { /* 权限未授予或上下文异常时尝试本地 REST 兜底 */ }
-      // 2. 本地 REST /api/threads/:id 兜底（不依赖 chat:read 权限，模型字段为 provider:modelId）
-      const tid = lastActiveThreadId || state.pinnedThreadId || (await resolveThreadId().catch(() => null));
-      if (tid) {
-        try {
-          const httpFn = overrides.threadFetchImpl || globalThis.fetch.bind(globalThis);
-          const resp = await httpFn(`${almaBaseUrl}/api/threads/${encodeURIComponent(tid)}`, { signal: AbortSignal.timeout(6000) });
-          if (resp?.ok) { const m = extractThreadModel(await resp.json()); if (m) return m; }
-        } catch { /* ignore */ }
-      }
-      return '';
-    },
+    currentThreadModelFn: overrides.currentThreadModelFn || resolveCurrentThreadModelFn,
     onChange: () => bridge?.pushUi(),
     onPersist: () => persistNow(),
   });
