@@ -119,6 +119,7 @@ code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; f
 .hot-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
 .hot-chip { border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); border-radius: 99px; padding: 3px 9px; font-size: 11px; cursor: pointer; }
 .hot-chip:hover { color: var(--ok); border-color: var(--ok-line); }
+.hot-chip.active { color: var(--ok); border-color: var(--ok-line); background: var(--ok-tint); font-weight: 600; }
 
 .res-item { padding: 9px 10px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 7px; cursor: pointer; background: var(--surface); transition: all 140ms ease; }
 .res-item:hover { border-color: var(--ok-line); transform: translateY(-1px); }

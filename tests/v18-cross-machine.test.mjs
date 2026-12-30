@@ -188,3 +188,84 @@ test('JobRunner.dispose aborts in-flight worker signal and downloadParallelRange
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('PANEL_SCRIPT reads mcpToolCount for REA pill and PanelBridge armorPickModel updates + persists state', async () => {
+  const { PANEL_SCRIPT } = await import('../plugin/src/panel-script.js');
+  assert.ok(PANEL_SCRIPT.includes('r.mcpToolCount || r.toolCount'), 'REA pill must read mcpToolCount from IntegrationsView state');
+
+  const { PanelBridge } = await import('../plugin/src/panel-bridge.js');
+  const state = { enabled: true, armorModelPref: 'old/model' };
+  let persisted = 0, pushed = 0;
+  const pb = new PanelBridge({
+    state, mcpJsonPath: path.join(os.tmpdir(), 'no-such-mcp.json'),
+    armorRunner: { state, snapshot: () => ({ selectedModelPref: state.armorModelPref }), start: (opts) => ({ started: true, model: opts.model }) },
+    jobs: { run: async (l, fn) => fn(() => {}) }, view: { setError() {} },
+    onPersistNow: async () => { persisted++; }, pushUi: () => { pushed++; },
+  });
+  const r = await pb.actions.armorPickModel({ value: '' });
+  assert.equal(r.ok, true);
+  assert.equal(state.armorModelPref, '');
+  assert.equal(persisted, 1);
+  assert.ok(pushed >= 1);
+  assert.equal(pb.actions.armorTestStart({ model: '', mode: 'compare' }).started, true);
+  assert.equal(state.armorModelPref, '');
+});
+
+test('BootstrapService detectTools and bindManualPaths resolve Wireshark portable nested tshark/capinfos paths', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-ws-test-'));
+  try {
+    const binDir = path.join(tmp, 'tc', 'wireshark', 'portable', 'App', 'Wireshark');
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(binDir, 'tshark.exe'), 'MZ');
+    fs.writeFileSync(path.join(binDir, 'capinfos.exe'), 'MZ');
+    const mcpPath = path.join(tmp, 'mcp.json');
+    fs.writeFileSync(mcpPath, JSON.stringify({ mcpServers: { rea: { command: 'node', args: ['r.mjs', 'mcp'], env: {} } } }));
+
+    const b = new BootstrapService({ root: path.join(tmp, 'tc'), mcpJsonPath: mcpPath, almaBaseUrl: 'http://alma-ws-mock' });
+    b.exec = async (cmd, args) => {
+      if (String(cmd).endsWith('tshark.exe')) return { ok: true, stdout: 'TShark (Wireshark) 5.0.1\n' };
+      return { ok: false, stdout: '', stderr: '' };
+    };
+    const dt = await b.detectTools();
+    assert.equal(dt.wireshark.ready, true);
+    assert.equal(dt.wireshark.path, binDir);
+
+    const calls = [];
+    b.fetchImpl = async (url, init) => { calls.push(String(url)); return { ok: true, json: async () => ({ servers: [{ name: 'rea', initialized: true }] }) }; };
+    b.sleep = async () => {};
+    const r = await b.bindManualPaths({ wiresharkDir: path.join(tmp, 'tc', 'wireshark') });
+    assert.equal(r.ok, true);
+    assert.equal(r.patch.REA_TSHARK_COMMAND, path.join(binDir, 'tshark.exe'));
+    assert.equal(r.patch.REA_CAPINFOS_COMMAND, path.join(binDir, 'capinfos.exe'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('installWireshark supports zero-argument invocation without onProgress crash', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dg-ws-noarg-'));
+  try {
+    const binDir = path.join(tmp, 'tc', 'wireshark', 'portable', 'App', 'Wireshark');
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(path.join(binDir, 'tshark.exe'), 'MZ');
+    fs.writeFileSync(path.join(binDir, 'capinfos.exe'), 'MZ');
+    const mcpPath = path.join(tmp, 'mcp.json');
+    fs.writeFileSync(mcpPath, JSON.stringify({ mcpServers: { rea: { command: 'node', args: ['r.mjs', 'mcp'], env: {} } } }));
+    const b = new BootstrapService({ root: path.join(tmp, 'tc'), mcpJsonPath: mcpPath, almaBaseUrl: 'http://alma-ws-mock' });
+    // Pre-seed installer file >50MB check via mocked fsPromises.stat override on method level:
+    b.ensureSevenZip = async () => 'C:/fake/7z.exe';
+    const origStat = fs.promises.stat.bind(fs.promises);
+    b.fsPromises = { ...fs.promises, stat: async (p) => String(p).endsWith('.paf.exe') ? { size: 90 * 1024 * 1024 } : origStat(p) };
+    b.exec = async (cmd, args) => {
+      if (String(cmd).endsWith('tshark.exe')) return { ok: true, stdout: 'TShark 5.0.1\n' };
+      return { ok: true, stdout: '' };
+    };
+    b.fetchImpl = async () => ({ ok: true, json: async () => ({ servers: [{ name: 'rea', initialized: true }] }) });
+    b.sleep = async () => {};
+    const r = await b.installWireshark();
+    assert.equal(r.ok, true);
+    assert.ok(r.tshark.endsWith('tshark.exe'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

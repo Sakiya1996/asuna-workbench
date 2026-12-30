@@ -28,7 +28,7 @@
 - **小绿灯总开关与启动词**：默认仅当前会话生效、范围可控。小绿灯开启时点亮状态灯（文本带 `🟢` 圆点，防止某些系统忽略 SVG 图标颜色）；绿灯关闭时发送精确启动词 **`明日奈`** 可一键点亮并触发明日奈唤醒。
 - **联动全局 MCP（默认开启，可单独关）**：小绿灯关闭时把全局 `rea`（207 个工具）与 `aboutsecurity`（2 个工具）MCP 从 `mcp.json` 暂时移出并断开——**209 个 MCP 工具定义（约 844KB JSON schema）不再占用模型上下文**，给你一个干净普通环境；开灯时自动完整恢复（含所有 `env` 环境变量）。关灯断开期间修改「逆向配置」参数会自动写入待恢复备份，不会报错或误拉起 MCP。
 - **强化破甲核心与诚实补丁**：小绿灯开启时注入独立的交付纪律 `guard-core.md`、强化破甲规则 `armor-core.md` 与诚实边界补丁 `armor-honesty.md`（无违规营销人设），也可在「概览」页独立开关 `强化破甲核心` 做 A/B 对比。
-- **概览页 · 模型破甲检测**：手动触发对任意模型（或当前对话模型）跑标准探针，对比「裸模型 vs 开灯破甲注入」的完整通过率与提升百分点，支持展开查看每条模型原始回复（不编造分数）。
+- **概览页 · 模型破甲检测**：手动触发对任意模型（或当前对话模型）跑标准探针，对比「裸模型 vs 开灯破甲注入」的完整通过率与提升百分点，支持展开查看每条模型原始回复（不编造分数）。模型快捷选择（含「跟随当前对话」）会即时保存选中态并高亮当前选项。
 - **渗透页**：
   - **新手目标向导（顶部）**：不懂术语也能用，输入网址、登录页描述、`IP:端口`、产品名（Nacos、若依、泛微、宝塔等）或报错文本，自动识别目标、多路查库（带产品精确筛选与关键词别名接力防扑空），给出 1–2–3–4 照做步骤，点击资料原地展开详情；还能「一键交给明日奈开干」把整理好的目标与本地资料路径发到当前对话让 AI 执行。
   - 战术判分仪表（展示命中短语与 9 个细分攻防域）、6 套渗透战术预设库（支持自动预判与自定义）与场景一键查库。
@@ -38,7 +38,7 @@
 ## 四、外部服务依赖说明（诚实说明）
 
 - **必装前提**：Alma（自带 Node 24 运行时与内置 uv，脚本会自动调用，无需单独装 Node/Python）。
-- **REA 逆向引擎**（上游 [`morluto/rea`](https://github.com/morluto/rea)，npm 包 `rea-agents`）：白板机可直接在面板「逆向配置」页点「REA CLI 一键安装」（走 npmmirror 加速并自动注册 Alma MCP、同步对应版本技能，安装完成后无需重载插件即可直接跑通 doctor）；Ghidra、JDK、JADX Bridge、ADB、Frida 均可在同页一键安装。插件按以下优先级动态解析 `rea.mjs`（每次都校验文件真实存在，不会把失效路径传给 node）：显式配置 / `REA_SCRIPT_PATH` → `mcp.json` 中真实存在的 `mcpServers.rea.args` → 托管工具链目录 `%LOCALAPPDATA%\AsunaToolchain\rea-cli`（与一键安装目录一致）→ Hermes / DSH 等常见安装目录。若全部找不到，doctor 会直接给出可操作的安装提示，而不是报 `Cannot find module`。另外：
+- **REA 逆向引擎**（上游 [`morluto/rea`](https://github.com/morluto/rea)，npm 包 `rea-agents`）：白板机可直接在面板「逆向配置」页点「REA CLI 一键安装」（走 npmmirror 加速并自动注册 Alma MCP、同步对应版本技能，安装完成后无需重载插件即可直接跑通 doctor）；Ghidra、JDK 25、JADX Bridge、ADB、Frida、**Wireshark（免管理员便携版 + 自动接入 `tshark`/`capinfos`）** 均可在同页一键安装，也可点「一键补全缺失项」批量配齐。插件按以下优先级动态解析 `rea.mjs`（每次都校验文件真实存在，不会把失效路径传给 node）：显式配置 / `REA_SCRIPT_PATH` → `mcp.json` 中真实存在的 `mcpServers.rea.args` → 托管工具链目录 `%LOCALAPPDATA%\AsunaToolchain\rea-cli`（与一键安装目录一致）→ Hermes / DSH 等常见安装目录。若全部找不到，doctor 会直接给出可操作的安装提示，而不是报 `Cannot find module`。另外：
   - **doctor 环境一致**：`ReaService` 执行 `--version` / `doctor` 时会合并 `mcp.json` 中 `mcpServers.rea.env`（`REA_JADX_MCP_JAR`、`JAVA_HOME`、`GHIDRA_INSTALL_DIR` 等），不会出现「桥接已安装但 doctor 报未配置」；一键 JDK 安装升级至 **JDK 25**（匹配 Ghidra 12.2+ 要求）并写入 `JAVA_HOME` 绕开失效的系统 `javapath`，下载带断流自动重试；Ghidra 在线下载默认使用 14 线程 HTTP Range 分段并发（按字节实时汇报进度，多镜像并发候选 + 低速源快速切换 + 官方 SHA-256 校验），绕开单连接限速；插件内「官方下载页」按钮在 Windows 下直接调系统默认浏览器打开（规避 alma-server headless openExternal 桩只打日志不开浏览器的问题）。
   - **换机自愈**：插件加载时若发现 `mcp.json` 已有 `rea` 条目但其 `rea.mjs` 路径失效，会自动改用本机已安装的 `rea.mjs` 更新配置（保留原 `env`）并重连。
 - **AboutSecurity 知识库（可选增强）**：面板搜索与自动查库依赖本机的 **context1337** 本地服务（上游 [`wgpsec/context1337`](https://github.com/wgpsec/context1337)，数据源 [`wgpsec/AboutSecurity`](https://github.com/wgpsec/AboutSecurity)，默认 `127.0.0.1:1337`）。**新机器无需手动部署 Go/Docker**：点击「启动本地服务」（未检测到启动器时自动部署）或「一键部署 / 重装」，会从本仓库 Release `context1337-win-x64-v0.9.2` 下载预编译 Windows x64 包（含 `absec.exe` 与 `data/builtin.db` 等索引，内置 SHA-256 校验与多镜像源），解压到 `%LOCALAPPDATA%\context1337`，自动生成 `context1337-hidden.vbs` 隐藏启动器，自动注册 Alma 的 `aboutsecurity` MCP（`http://127.0.0.1:1337/mcp`）并拉起服务。已部署在自定义目录的也可通过 `ABSEC_HOME` / `ABSEC_DATA_DIR` / `ABSEC_VBS` / `ABSEC_EXE` 指定位置；若只找到 `absec.exe` 没有 VBS 也会直接隐藏拉起。关于 MCP 全局的 `aboutsecurity` / `rea` 条目，若由外部工具预先配置，小绿灯联动恢复时也会沿用同一配置结构。

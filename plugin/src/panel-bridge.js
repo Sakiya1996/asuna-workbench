@@ -233,7 +233,19 @@ export class PanelBridge {
 
       // 概览页：模型破甲检测
       armorModelsRefresh: async () => { if (this.armorRunner) await this.armorRunner.loadModels(true); return { ok: true }; },
-      armorTestStart: (m) => this.armorRunner ? this.armorRunner.start({ model: m.model || '', mode: m.mode, count: m.count, timeoutSec: m.timeoutSec }) : { started: false },
+      armorPickModel: async (m) => {
+        const v = String(m.value ?? '').trim();
+        s.armorModelPref = v;
+        if (this.armorRunner?.state) this.armorRunner.state.armorModelPref = v;
+        await this.onPersistNow();
+        this.pushUi();
+        return { ok: true, value: v };
+      },
+      armorTestStart: (m) => {
+        s.armorModelPref = String(m.model ?? '').trim();
+        void this.onPersistNow();
+        return this.armorRunner ? this.armorRunner.start({ model: s.armorModelPref, mode: m.mode, count: m.count, timeoutSec: m.timeoutSec }) : { started: false };
+      },
       armorTestCancel: () => this.armorRunner ? this.armorRunner.cancel() : { ok: false },
 
       // 渗透页
@@ -304,6 +316,7 @@ export class PanelBridge {
         if (tool === 'frida') return b.installFrida(p);
         if (tool === 'jadxBridge') return b.installJadxBridge({ mode: 'online' }, p);
         if (tool === 'ghidra') return b.installGhidra({ mode: 'online', signal }, p);
+        if (tool === 'wireshark') return b.installWireshark(p);
         throw new Error(`未知安装目标：${tool || '（未提供 tool 参数）'}`);
       }); return { started: true }; },
       installLocalTool: (m) => { const tool = m.tool || m.value || ''; void this.jobs.run(`本地导入 ${tool}…`, (p) => {

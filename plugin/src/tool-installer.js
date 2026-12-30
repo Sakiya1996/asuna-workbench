@@ -4,6 +4,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
+import { downloadWithFallback } from './download.js';
 
 export const IDA_MCP_REPO = '0xshlomil/ida-free-mcp';
 export const IDA_ASSET_NAME = 'ida_mcp-windows-x64.dll';
@@ -100,48 +101,42 @@ export class IdaToolInstaller {
     } catch { /* not cached */ }
 
     onProgress?.('查询 ida-free-mcp 最新 GitHub Release…', 8);
-    const release = await this.apiFetchJson(`https://api.github.com/repos/${IDA_MCP_REPO}/releases/latest`, 'GET', undefined, 30000);
-    const asset = (release.assets || []).find((a) => a.name === IDA_ASSET_NAME);
-    if (!asset) throw new Error(`最新 Release (${release.tag_name || '?'}) 中找不到 ${IDA_ASSET_NAME} 资产`);
-
-    onProgress?.(`开始下载 ${asset.name}（约 ${(asset.size / 1048576).toFixed(2)}MB，走 API 通道）…`, 12);
-    const tmpPath = cachePath + '.part';
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 150000); // API 通道本机实测 ~25s，留足余量
+    let asset = null;
     try {
-      const resp = await this.fetchImpl(asset.url, {
-        headers: { 'User-Agent': 'Asuna-Workbench-Installer', Accept: 'application/octet-stream' },
-        redirect: 'follow',
-        signal: ctrl.signal,
-      });
-      if (!resp.ok) throw new Error(`下载插件失败：HTTP ${resp.status}`);
-      const total = Number(resp.headers?.get?.('content-length')) || asset.size || 0;
-      let received = 0;
-      const handle = await this.fsPromises.open(tmpPath, 'w');
-      try {
-        if (resp.body && typeof resp.body[Symbol.asyncIterator] === 'function') {
-          for await (const chunk of resp.body) {
-            const buf = Buffer.from(chunk);
-            await handle.write(buf);
-            received += buf.length;
-            const pct = total ? Math.min(52, 12 + Math.round((received / total) * 40)) : 30;
-            onProgress?.(`下载插件中 ${(received / 1048576).toFixed(2)} / ${(total / 1048576).toFixed(2)} MB`, pct);
+      const release = await this.apiFetchJson(`https://api.github.com/repos/${IDA_MCP_REPO}/releases/latest`, 'GET', undefined, 30000);
+      asset = (release.assets || []).find((a) => a.name === IDA_ASSET_NAME) || null;
+    } catch { /* GitHub API 限流或不可达时走 latest/download 直链 */ }
+    const latestDirect = `https://github.com/${IDA_MCP_REPO}/releases/latest/download/${IDA_ASSET_NAME}`;
+    const browserUrl = asset?.browser_download_url || latestDirect;
+    const sources = [];
+    if (asset?.url) sources.push({ label: 'GitHub API 资产通道', url: asset.url, headers: { Accept: 'application/octet-stream' }, expectedBytes: asset.size || 0 });
+    sources.push(
+      { label: 'GitHub 直链', url: latestDirect, expectedBytes: asset?.size || 0 },
+      { label: '加速镜像 gh-proxy', url: `https://gh-proxy.com/${browserUrl}`, expectedBytes: asset?.size || 0 },
+      { label: '加速镜像 ghfast', url: `https://ghfast.top/${browserUrl}`, expectedBytes: asset?.size || 0 },
+    );
+
+    onProgress?.(`开始下载 ${IDA_ASSET_NAME}（多源自动切换）…`, 12);
+    const tmpPath = cachePath + '.part';
+    try { await this.fsPromises.unlink(tmpPath); } catch { /* ignore */ }
+    try {
+      await downloadWithFallback({
+        sources, destPath: tmpPath, fetchImpl: this.fetchImpl, fsPromises: this.fsPromises,
+        stallMs: 45000, minSpeedBps: 150 * 1024, lowSpeedGraceMs: 20000,
+        onProgress: (p) => {
+          if (p.phase === 'downloading' && p.received) {
+            const total = p.total || 0;
+            const pct = total ? Math.min(52, 12 + Math.round((p.received / total) * 40)) : 30;
+            onProgress?.(`下载插件中 ${(p.received / 1048576).toFixed(2)} / ${total ? (total / 1048576).toFixed(2) : '?'} MB（${p.sourceLabel || '下载中'}）`, pct);
           }
-        } else {
-          const arr = new Uint8Array(await resp.arrayBuffer());
-          await handle.write(Buffer.from(arr));
-          received = arr.byteLength;
-        }
-      } finally {
-        await handle.close();
-      }
+        },
+      });
       const checkBuf = await this.fsPromises.readFile(tmpPath);
       if (!isPeBinary(checkBuf)) throw new Error('下载的文件不是有效的 Windows PE(DLL) 文件（缺少 MZ 头）');
       await this.fsPromises.rename(tmpPath, cachePath);
       onProgress?.('插件 DLL 下载完成并通过 PE 头校验', 55);
       return cachePath;
     } finally {
-      clearTimeout(timer);
       try { await this.fsPromises.unlink(tmpPath); } catch { /* cleanup part file if present */ }
     }
   }

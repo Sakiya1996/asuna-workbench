@@ -24,7 +24,7 @@ import { ArmorTestController } from './src/armor-runner.js';
 
 const STORAGE_KEY = 'delivery-guard-state-v2';
 const LEGACY_STORAGE_KEY = 'delivery-guard-state-v1';
-const PLUGIN_VERSION = '1.11.2';
+const PLUGIN_VERSION = '1.11.3';
 
 const DEFAULT_FALLBACK_CORE = [
   '# 完整交付纪律（插件注入）',
@@ -281,7 +281,7 @@ export async function activate(context, overrides = {}) {
     onPersistNow: persistNow,
     onSchedulePersist: persist,
     onNotify: (msg, opts) => context.ui.showNotification(msg, opts),
-    onOpenExternal: (url) => openExternalUrl(context, url),
+    onOpenExternal: overrides.onOpenExternal || ((url) => openExternalUrl(context, url)),
     findIdaInstallationsFn: () => findIdaInstallations(),
     getFallbackReaEnv: () => state.mcpConfigsBackup?.rea?.env || null,
     onLinkMcpChange: (flag) => { void mcpLinker.setLinkEnabled(flag).catch(() => {}); },

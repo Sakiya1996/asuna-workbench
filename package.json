@@ -1,6 +1,6 @@
 {
   "name": "asuna-workbench-suite",
-  "version": "1.11.2",
+  "version": "1.11.3",
   "private": true,
   "type": "module",
   "description": "Asuna工作台（明日奈）Alma 插件与明日奈机器人一键安装发行包",

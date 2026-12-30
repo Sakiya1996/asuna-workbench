@@ -135,6 +135,6 @@ if (-not $SkipBot) {
 Write-Host ""
 Write-Host "安装完成！快速上手：" -ForegroundColor Green
 Write-Host "  1. 在机器人列表找到「明日奈」开始聊天；默认小绿灯开启时自动加载明日奈人设与强化交付规则。"
-Write-Host "  2. 小绿灯默认开启范围为「仅当前会话」；白板上第一次用可去「逆向配置」页点「一键补全缺失项」自动装 REA / JDK / Ghidra / ADB / Frida。"
+Write-Host "  2. 小绿灯默认开启范围为「仅当前会话」；白板上第一次用可去「逆向配置」页点「一键补全缺失项」自动装 REA / JDK / Ghidra / JADX / ADB / Frida / Wireshark。"
 Write-Host "  3. 渗透小白可直接到「渗透」页顶部的新手目标向导，输入网址/IP端口/产品名自动查库与生成步骤。"
 Write-Host "  4. 卸载请双击 uninstall.bat（默认保留明日奈机器人；卸载前会自动恢复曾被小绿灯断开的 MCP 配置）。"

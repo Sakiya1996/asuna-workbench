@@ -75,6 +75,14 @@ async function findDirMatching(fsPromises, rootDir, predicate, maxDepth = 3) {
   return walk(rootDir, 0);
 }
 
+async function findTsharkDir(fsPromises, roots) {
+  for (const r of roots.filter(Boolean)) {
+    const d = await findDirMatching(fsPromises, r, async (dir) => existsAsync(fsPromises, path.join(dir, 'tshark.exe')), 6);
+    if (d) return d;
+  }
+  return '';
+}
+
 export class BootstrapService {
   constructor(opts = {}) {
     this.root = opts.root || DEFAULT_TOOLCHAIN_ROOT;
@@ -250,6 +258,28 @@ export class BootstrapService {
       fridaVer = v.ok ? v.stdout.trim().split(/\r?\n/)[0] : '';
     }
     out.frida = { ready: Boolean(fridaBin), version: fridaVer, detail: fridaBin ? `Frida ${fridaVer || ''}（${path.dirname(fridaBin)}）` : '未在托管环境检测到 frida CLI（下方可一键用 Alma 内置 uv 安装）', path: fridaBin };
+
+    // 8. Wireshark / tshark（抓包文件分析 CLI）
+    let tsharkExe = '';
+    const envTshark = mcpEnv.REA_TSHARK_COMMAND || '';
+    if (envTshark && (await existsAsync(this.fsPromises, envTshark))) tsharkExe = envTshark;
+    if (!tsharkExe) {
+      const binDir = await findTsharkDir(this.fsPromises, [path.join(this.root, 'wireshark'), 'C:/Program Files/Wireshark', 'C:/Program Files (x86)/Wireshark']);
+      if (binDir) tsharkExe = path.join(binDir, 'tshark.exe');
+    }
+    if (!tsharkExe) {
+      const w = await this.exec('where.exe', ['tshark'], 6000);
+      if (w.ok) tsharkExe = w.stdout.trim().split(/\r?\n/)[0] || '';
+    }
+    let wsVer = '', wsBinDir = tsharkExe ? path.dirname(tsharkExe) : '';
+    if (tsharkExe) {
+      const v = await this.exec(tsharkExe, ['--version'], 10000);
+      wsVer = v.ok ? v.stdout.trim().split(/\r?\n/)[0] : '';
+    }
+    out.wireshark = {
+      ready: Boolean(tsharkExe), version: wsVer, path: wsBinDir,
+      detail: tsharkExe ? `tshark 可用（${wsBinDir}）` : '未安装 Wireshark（下方可一键免管理员便携安装并自动接入 REA）',
+    };
 
     return out;
   }
@@ -470,22 +500,50 @@ export class BootstrapService {
       await this.fsPromises.copyFile(jarPath, target);
     } else {
       onProgress?.({ label: '准备下载 JADX Bridge 0.7.1（40.65MB）…', percent: 2 });
-      const apiAssetUrl = `https://api.github.com/repos/${JADX_OFFICIAL.repo}/releases/assets/571963366`;
-      const sources = [
-        { label: 'GitHub API 资产通道', url: apiAssetUrl, headers: { Accept: 'application/octet-stream' }, expectedBytes: 42600000 },
-        { label: '加速镜像 gh-proxy', url: `https://gh-proxy.com/${JADX_OFFICIAL.browserUrl}`, expectedBytes: 42600000 },
-        { label: 'GitHub 官方直连', url: JADX_OFFICIAL.browserUrl, expectedBytes: 42600000 },
+      let assetId = '571963366';
+      try {
+        const rel = await this._fetchJson(`https://api.github.com/repos/${JADX_OFFICIAL.repo}/releases/tags/${JADX_OFFICIAL.tag}`);
+        const found = (rel?.assets || []).find((a) => a.name === JADX_OFFICIAL.name && a.id);
+        if (found) assetId = String(found.id);
+      } catch { /* API 失败时使用审计固定 asset id */ }
+      const apiAssetUrl = `https://api.github.com/repos/${JADX_OFFICIAL.repo}/releases/assets/${assetId}`;
+      const parUrls = [
+        { label: 'GitHub 直连并发', url: JADX_OFFICIAL.browserUrl },
+        { label: 'ghfast 镜像并发', url: `https://ghfast.top/${JADX_OFFICIAL.browserUrl}` },
+        { label: 'gh-proxy 镜像并发', url: `https://gh-proxy.com/${JADX_OFFICIAL.browserUrl}` },
       ];
-      await downloadWithFallback({
-        sources, destPath: target, fetchImpl: this.fetchImpl, fsPromises: this.fsPromises,
-        stallMs: 45000, minSpeedBps: 60 * 1024, lowSpeedGraceMs: 18000,
-        onProgress: (p) => {
-          if (p.phase === 'downloading') {
-            const pct = p.total ? 2 + Math.round((p.received / p.total) * 68) : 20;
-            onProgress?.({ label: `下载 JADX JAR（${p.sourceLabel}）：${(p.received / 1048576).toFixed(1)} MB（${(p.speedBps / 1024).toFixed(0)} KB/s）`, percent: pct });
-          } else onProgress?.({ label: p.message || `尝试 ${p.sourceLabel}…`, percent: 2 });
-        },
-      });
+      let parOk = false;
+      for (const cand of parUrls) {
+        try {
+          await downloadParallelRanges({
+            url: cand.url, destPath: target, expectedBytes: 42619858, connections: 10, chunkSize: 4 * 1024 * 1024,
+            fetchImpl: this.fetchImpl, fsPromises: this.fsPromises, chunkTimeoutMs: 60000,
+            onProgress: (p) => {
+              if (p.phase === 'downloading') onProgress?.({ label: `并发下载 JADX JAR（${cand.label}）：${(p.received / 1048576).toFixed(1)} / 40.65 MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: p.total ? 2 + Math.round((p.received / p.total) * 68) : 5 });
+            },
+          });
+          parOk = true;
+          break;
+        } catch { /* 不支持分段或网络异常，切下一通道 */ }
+      }
+      if (!parOk) {
+        const sources = [
+          { label: 'GitHub API 资产通道', url: apiAssetUrl, headers: { Accept: 'application/octet-stream' }, expectedBytes: 42600000 },
+          { label: '加速镜像 ghfast', url: `https://ghfast.top/${JADX_OFFICIAL.browserUrl}`, expectedBytes: 42600000 },
+          { label: 'GitHub 官方直连', url: JADX_OFFICIAL.browserUrl, expectedBytes: 42600000 },
+          { label: '加速镜像 gh-proxy', url: `https://gh-proxy.com/${JADX_OFFICIAL.browserUrl}`, expectedBytes: 42600000 },
+        ];
+        await downloadWithFallback({
+          sources, destPath: target, fetchImpl: this.fetchImpl, fsPromises: this.fsPromises,
+          stallMs: 30000, minSpeedBps: 200 * 1024, lowSpeedGraceMs: 15000,
+          onProgress: (p) => {
+            if (p.phase === 'downloading') {
+              const pct = p.total ? 2 + Math.round((p.received / p.total) * 68) : 20;
+              onProgress?.({ label: `下载 JADX JAR（${p.sourceLabel}）：${(p.received / 1048576).toFixed(1)} MB（${(p.speedBps / 1024).toFixed(0)} KB/s）`, percent: pct });
+            } else onProgress?.({ label: p.message || `尝试 ${p.sourceLabel}…`, percent: 2 });
+          },
+        });
+      }
       onProgress?.({ label: '下载完成，正在校验官方 SHA-256…', percent: 74 });
       const h = await sha256File(target);
       if (h !== JADX_OFFICIAL.sha256) {
@@ -607,13 +665,20 @@ export class BootstrapService {
       throw new Error('未找到 Alma 内置 uv.exe，也无法使用系统 uv');
     }
     const venvDir = path.join(this.root, 'py-frida');
-    onProgress?.({ label: '使用 Alma 内置 uv 创建 Python 3.12 独立环境（无需系统 Python）…', percent: 10 });
-    const v = await this.exec(this.uvExe, ['venv', venvDir, '--python', '3.12'], 300000);
+    onProgress?.({ label: '使用 Alma 内置 uv 创建 Python 3.12 独立环境（国内镜像源加速）…', percent: 10 });
+    const uvMirrorEnv = { UV_PYTHON_INSTALL_MIRROR: 'https://registry.npmmirror.com/-/binary/python-build-standalone/', UV_DEFAULT_INDEX: 'https://pypi.tuna.tsinghua.edu.cn/simple' };
+    let v = await this.exec(this.uvExe, ['venv', venvDir, '--python', '3.12'], 300000, uvMirrorEnv);
+    if (!v.ok) v = await this.exec(this.uvExe, ['venv', venvDir, '--python', '3.12'], 300000, { UV_PYTHON_INSTALL_MIRROR: 'https://registry.npmmirror.com/-/binary/python-build-standalone/' });
+    if (!v.ok) v = await this.exec(this.uvExe, ['venv', venvDir, '--python', '3.12'], 300000);
     if (!v.ok) throw new Error(`uv venv 创建失败：${(v.stderr || v.stdout).slice(-400)}`);
 
     const pyExe = path.join(venvDir, 'Scripts', 'python.exe');
-    onProgress?.({ label: '从 PyPI 安装 frida、frida-tools、objection…', percent: 35 });
-    const p = await this.exec(this.uvExe, ['pip', 'install', '--python', pyExe, 'frida', 'frida-tools', 'objection'], 600000);
+    onProgress?.({ label: '安装 frida、frida-tools、objection（优先国内 PyPI 镜像）…', percent: 35 });
+    const pipArgs = ['pip', 'install', '--python', pyExe];
+    const packages = ['frida', 'frida-tools', 'objection'];
+    let p = await this.exec(this.uvExe, [...pipArgs, '--index-url', 'https://pypi.tuna.tsinghua.edu.cn/simple', ...packages], 600000);
+    if (!p.ok) p = await this.exec(this.uvExe, [...pipArgs, '--index-url', 'https://mirrors.aliyun.com/pypi/simple/', ...packages], 600000);
+    if (!p.ok) p = await this.exec(this.uvExe, [...pipArgs, ...packages], 600000);
     if (!p.ok) throw new Error(`uv pip 安装 Frida 失败：${(p.stderr || p.stdout).slice(-400)}`);
 
     const fridaBin = path.join(venvDir, 'Scripts', 'frida.exe');
@@ -628,15 +693,113 @@ export class BootstrapService {
     return r.json();
   }
 
-  // 7. 手动绑定已有工具路径（Ghidra 目录 / JDK 目录 / JADX JAR 路径，立即写 env 生效）
+  
+  // 确保有完整版 7z.exe（含 NSIS 解压模块与 7z.dll；系统没有时用 Windows 自带 msiexec /a 免 UAC 解开官方 MSI）
+  async ensureSevenZip(onProgress = () => {}) {
+    const candidates = [path.join(this.root, 'tools', '7zip'), path.join(this.root, 'tools', '7zip-bootstrap'), 'C:/Program Files/7-Zip', 'C:/Program Files (x86)/7-Zip'];
+    for (const c of candidates) {
+      const d = await findDirMatching(this.fsPromises, c, async (dir) =>
+        (await existsAsync(this.fsPromises, path.join(dir, '7z.exe'))) && (await existsAsync(this.fsPromises, path.join(dir, '7z.dll'))), 3);
+      if (d) return path.join(d, '7z.exe');
+    }
+    const w = await this.exec('where.exe', ['7z.exe'], 5000);
+    if (w.ok) {
+      const first = w.stdout.trim().split(/\r?\n/)[0];
+      if (first && path.basename(first).toLowerCase() === '7z.exe') {
+        const dir = path.dirname(first);
+        if (fs.existsSync(path.join(dir, '7z.dll'))) return first;
+      }
+    }
+    onProgress({ label: '正在引导内置解压器（下载官方 7-Zip MSI 并用 msiexec 免管理员展开）…', percent: 2 });
+    const zipDir = path.join(this.root, 'tools', '7zip-bootstrap');
+    await this.fsPromises.mkdir(zipDir, { recursive: true });
+    const msiPath = path.join(zipDir, '7z-x64.msi');
+    await downloadWithFallback({
+      sources: [
+        { label: '7-Zip 官方直链', url: 'https://7-zip.org/a/7z2501-x64.msi' },
+        { label: '7-Zip 官方备用域名', url: 'https://www.7-zip.org/a/7z2501-x64.msi' },
+      ],
+      destPath: msiPath, fetchImpl: this.fetchImpl, fsPromises: this.fsPromises, stallMs: 30000,
+    });
+    const outDir = path.join(zipDir, 'extracted');
+    const r = await this.exec('C:\\Windows\\System32\\msiexec.exe', ['/a', msiPath, '/qn', `TARGETDIR=${outDir}`], 120000);
+    if (!r.ok) throw new Error(`7-Zip 引导解压失败（msiexec）：${(r.stderr || r.stdout || '').slice(0, 200)}`);
+    const d = await findDirMatching(this.fsPromises, outDir, async (dir) =>
+      (await existsAsync(this.fsPromises, path.join(dir, '7z.exe'))) && (await existsAsync(this.fsPromises, path.join(dir, '7z.dll'))), 4);
+    if (!d) throw new Error('MSI 展开后未找到完整 7z.exe');
+    await this.fsPromises.rm(msiPath, { force: true }).catch(() => {});
+    return path.join(d, '7z.exe');
+  }
+
+  // Wireshark 免管理员一键安装：并发下载官方包 → 7z -tnsis 纯解压（无 GUI / 无 UAC / 无需 Npcap 驱动）→ 写入 REA env
+  async installWireshark(onProgress = () => {}) {
+    const baseDir = path.join(this.root, 'wireshark');
+    const targetDir = path.join(baseDir, 'portable');
+    await this.fsPromises.mkdir(targetDir, { recursive: true });
+    const installer = path.join(baseDir, 'WiresharkPortable64_latest.paf.exe');
+
+    const direct = 'https://2.na.dl.wireshark.org/win64/WiresharkPortable64_latest.paf.exe';
+    const instSize = await this.fsPromises.stat(installer).then((s) => s.size).catch(() => 0);
+    if (instSize < 50 * 1024 * 1024) {
+      onProgress?.({ label: '下载 Wireshark Portable 官方包（免管理员、免 Npcap 驱动即可离线分析 pcap）…', percent: 3 });
+      let got = false;
+      try {
+        await downloadParallelRanges({
+          url: direct, destPath: installer, connections: 10, chunkSize: 4 * 1024 * 1024,
+          fetchImpl: this.fetchImpl, fsPromises: this.fsPromises, chunkTimeoutMs: 90000,
+          onProgress: (p) => {
+            if (p.phase === 'downloading') onProgress?.({ label: `并发下载 Wireshark：${(p.received / 1048576).toFixed(1)} / ${p.total ? (p.total / 1048576).toFixed(0) : '?'} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: p.total ? Math.round((p.received / p.total) * 50) : 5 });
+          },
+        });
+        got = true;
+      } catch { /* 回退官方镜像站单流下载 */ }
+      if (!got) {
+        await downloadWithFallback({
+          sources: [
+            { label: 'Wireshark NA 官方源 1', url: direct },
+            { label: 'Wireshark NA 官方源 2', url: direct.replace('2.na.dl', '1.na.dl') },
+            { label: 'Wireshark EU 官方源', url: direct.replace('2.na.dl', '2.eu.dl') },
+          ],
+          destPath: installer, fetchImpl: this.fetchImpl, fsPromises: this.fsPromises, stallMs: 45000, minSpeedBps: 150 * 1024,
+          onProgress: (p) => { if (p.phase === 'downloading') onProgress?.({ label: `下载 Wireshark：${(p.received / 1048576).toFixed(1)} MB`, percent: p.total ? Math.round((p.received / p.total) * 50) : 5 }); },
+        });
+      }
+    }
+
+    const sevenZip = await this.ensureSevenZip(onProgress);
+    onProgress?.({ label: '正在纯解压释放 Wireshark（7z NSIS 模块，不弹安装窗口）…', percent: 60 });
+    const ex = await this.exec(sevenZip, ['x', '-y', '-tnsis', `-o${targetDir}`, installer], 240000);
+    if (!ex.ok) throw new Error(`Wireshark 解压失败：${(ex.stderr || ex.stdout || '').slice(0, 240)}`);
+
+    const binDir = await findTsharkDir(this.fsPromises, [targetDir]);
+    if (!binDir) throw new Error('Wireshark 解压后未找到 tshark.exe');
+    const tsharkPath = path.join(binDir, 'tshark.exe');
+    const capinfosPath = path.join(binDir, 'capinfos.exe');
+    const v = await this.exec(tsharkPath, ['--version'], 20000);
+    if (!v.ok) throw new Error(`tshark 运行失败：${(v.stderr || v.stdout || '').slice(0, 200)}`);
+
+    onProgress?.({ label: '写入 REA_TSHARK_COMMAND / REA_CAPINFOS_COMMAND 并刷新 REA…', percent: 92 });
+    const patch = { REA_TSHARK_COMMAND: tsharkPath };
+    if (await existsAsync(this.fsPromises, capinfosPath)) patch.REA_CAPINFOS_COMMAND = capinfosPath;
+    await this.updateReaEnv(patch);
+    await this.fsPromises.rm(installer, { force: true }).catch(() => {});
+    const ver = (v.stdout || '').trim().split(/\r?\n/)[0] || 'tshark';
+    onProgress?.({ label: `Wireshark 工具链已就绪：${ver}`, percent: 100 });
+    return { ok: true, path: binDir, tshark: tsharkPath, version: ver };
+  }
+
+  // 手动绑定已有工具路径（Ghidra 目录 / JDK 目录 / JADX JAR 路径 / Wireshark 目录，立即写 env 生效）
   async bindManualPaths({ ghidraDir, jdkDir, jadxJar, wiresharkDir } = {}, onProgress) {
     const patch = {};
     if (ghidraDir) { patch.GHIDRA_INSTALL_DIR = path.resolve(ghidraDir); patch.REA_GHIDRA_INSTALL_DIR = path.resolve(ghidraDir); }
     if (jdkDir) patch.JAVA_HOME = path.resolve(jdkDir);
     if (jadxJar) patch.REA_JADX_MCP_JAR = path.resolve(jadxJar);
     if (wiresharkDir) {
-      patch.REA_TSHARK_COMMAND = path.join(path.resolve(wiresharkDir), 'tshark.exe');
-      patch.REA_CAPINFOS_COMMAND = path.join(path.resolve(wiresharkDir), 'capinfos.exe');
+      const wsRoot = path.resolve(wiresharkDir);
+      const binDir = (await existsAsync(this.fsPromises, path.join(wsRoot, 'tshark.exe'))) ? wsRoot : (await findTsharkDir(this.fsPromises, [wsRoot]));
+      if (!binDir) throw new Error(`指定目录下未找到 tshark.exe：${wsRoot}`);
+      patch.REA_TSHARK_COMMAND = path.join(binDir, 'tshark.exe');
+      patch.REA_CAPINFOS_COMMAND = path.join(binDir, 'capinfos.exe');
     }
     if (Object.keys(patch).length === 0) throw new Error('没有需要绑定的路径（请至少填写一项）');
     onProgress?.({ label: '正在通过官方接口写入路径到 REA MCP env…', percent: 40 });
@@ -671,6 +834,7 @@ export class BootstrapService {
       { key: 'frida', label: 'Frida Python 工具链', skip: cur.frida.ready, run: (p) => this.installFrida(p) },
       { key: 'jadxBridge', label: 'JADX Bridge 0.7.1', skip: cur.jadxBridge.ready, run: (p) => this.installJadxBridge({ mode: 'online' }, p) },
       { key: 'ghidra', label: 'Ghidra', skip: cur.ghidra.ready, run: (p) => this.installGhidra(ghidraMode === 'local' && ghidraZip ? { mode: 'local', zipPath: ghidraZip } : { mode: 'online' }, p) },
+      { key: 'wireshark', label: 'Wireshark（tshark/capinfos）', skip: Boolean(cur.wireshark && cur.wireshark.ready), run: (p) => this.installWireshark(p) },
     ];
 
     const results = [];

@@ -171,7 +171,7 @@ export const PANEL_SCRIPT = `(function () {
     document.getElementById('reaDot').className = r.mcpConnected ? 'sdot ok' : (r.doctor ? 'sdot warn' : 'sdot');
     var pill = document.getElementById('reaMcpPill');
     pill.className = 'pill ' + (r.mcpConnected ? 'ok' : 'warn');
-    pill.textContent = r.mcpConnected ? ('MCP 已连接 · ' + (r.toolCount || 0) + ' 工具') : 'MCP 未连接';
+    pill.textContent = r.mcpConnected ? ('MCP 已连接 · ' + (r.mcpToolCount || r.toolCount || 0) + ' 工具') : 'MCP 未连接';
     document.getElementById('reaTopPills').innerHTML = '<span class="pill">CLI ' + esc(r.cliVersion || '未知') + '</span>';
     var btn = document.getElementById('reaDoctorBtn'); btn.disabled = !!r.doctorLoading; btn.textContent = r.doctorLoading ? '正在诊断引擎…' : '引擎就绪诊断';
     document.getElementById('reaDoctorHint').textContent = r.doctorLoading ? '检测中' : (r.doctorCheckedAtText ? '上次 ' + r.doctorCheckedAtText : '');
@@ -197,7 +197,7 @@ export const PANEL_SCRIPT = `(function () {
 
     var bs = state.bootstrapStatus || null;
     document.getElementById('bootstrapStatusSummary').textContent = bs ? ('上次检测：' + (bs.checkedAtText || '') + '（按钮可直接安装或填入路径后点绑定）') : '尚未扫描，点「扫描已装状态」查看本机现状。';
-    var keys = ['reaCli', 'jdk', 'adb', 'frida', 'jadxBridge', 'ghidra'];
+    var keys = ['reaCli', 'jdk', 'adb', 'frida', 'jadxBridge', 'ghidra', 'wireshark'];
     keys.forEach(function (k) {
       var pill = document.getElementById('st-' + k);
       var info = bs && bs.items ? bs.items[k] : null;
@@ -219,6 +219,7 @@ export const PANEL_SCRIPT = `(function () {
       setInputIfIdle('bindGhidraInput', bs.items.ghidra && bs.items.ghidra.ready ? bs.items.ghidra.path : '', true);
       setInputIfIdle('bindJdkInput', bs.items.jdk && bs.items.jdk.ready ? bs.items.jdk.path : '', true);
       setInputIfIdle('bindJadxInput', bs.items.jadxBridge && bs.items.jadxBridge.ready ? bs.items.jadxBridge.path : '', true);
+      setInputIfIdle('bindTsharkInput', bs.items.wireshark && bs.items.wireshark.ready ? bs.items.wireshark.path : '', true);
       setInputIfIdle('localJadxInput', bs.items.jadxBridge && bs.items.jadxBridge.ready ? bs.items.jadxBridge.path : '', true);
       setInputIfIdle('localGhZipInput', state.lastGhidraZip || '', false);
     }
@@ -332,6 +333,14 @@ export const PANEL_SCRIPT = `(function () {
   function renderArmorTest() {
     if (!state || !state.armorTest) return;
     var at = state.armorTest;
+    var prefVal = at.selectedModelPref || '';
+    var modelInp = document.getElementById('armorModelInput');
+    if (modelInp && document.activeElement !== modelInp && !modelInp.getAttribute('data-touched') && modelInp.value !== prefVal) modelInp.value = prefVal;
+    document.querySelectorAll('[data-act="armorPickModel"]').forEach(function (chip) {
+      var on = (chip.getAttribute('data-value') || '') === prefVal;
+      chip.classList.toggle('active', on);
+      chip.className = on ? 'hot-chip active' : 'hot-chip';
+    });
     var sel = document.getElementById('armorModelSelect');
     if (sel) {
       var sig = String((at.models || []).length) + ':' + ((at.models || [])[0] ? at.models[0].ref : '');
@@ -413,7 +422,11 @@ export const PANEL_SCRIPT = `(function () {
   var prevArmorModelSelect = document.getElementById('armorModelSelect');
   if (prevArmorModelSelect) prevArmorModelSelect.addEventListener('change', function () {
     var inp = document.getElementById('armorModelInput');
-    if (inp && prevArmorModelSelect.value) inp.value = prevArmorModelSelect.value;
+    if (inp) {
+      inp.value = prevArmorModelSelect.value || '';
+      inp.removeAttribute('data-touched');
+      alma.postMessage({ type: 'action', action: 'armorPickModel', value: inp.value });
+    }
   });
 
   function renderSettings() {
@@ -522,7 +535,7 @@ export const PANEL_SCRIPT = `(function () {
       msg.tool = t.getAttribute('data-tool') || '';
       msg.path = msg.tool === 'jadxBridge' ? document.getElementById('localJadxInput').value.trim() : document.getElementById('localGhZipInput').value.trim();
     }
-    if (act === 'armorPickModel') { var mi = document.getElementById('armorModelInput'); if (mi) mi.value = t.getAttribute('data-value') || ''; return; }
+    if (act === 'armorPickModel') { msg.value = t.getAttribute('data-value') || ''; var mi = document.getElementById('armorModelInput'); if (mi) { mi.value = msg.value; mi.removeAttribute('data-touched'); } }
     if (act === 'armorViewRaw') { armorOpenRawKey = t.getAttribute('data-key') || ''; renderArmorTest(); return; }
     if (act === 'armorCloseRaw') { armorOpenRawKey = ''; renderArmorTest(); return; }
     if (act === 'armorTestStart') {

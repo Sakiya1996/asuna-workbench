@@ -136,7 +136,7 @@ test('installAllBootstrap continues after failures and returns per-item results 
   const svc = new BootstrapService();
   svc.detectTools = async () => ({
     reaCli: { ready: true }, jdk: { ready: false }, adb: { ready: false },
-    frida: { ready: true }, jadxBridge: { ready: false }, ghidra: { ready: false },
+    frida: { ready: true }, jadxBridge: { ready: false }, ghidra: { ready: false }, wireshark: { ready: true },
   });
   svc.installJdk = async () => ({ ok: true, path: 'D:/tc/jdk' });
   svc.installAdb = async () => { throw new Error('network unreachable'); };
@@ -144,7 +144,7 @@ test('installAllBootstrap continues after failures and returns per-item results 
   svc.installGhidra = async () => { throw new Error('source too slow'); };
 
   const r = await svc.installAllBootstrap({}, () => {});
-  assert.equal(r.results.length, 6, 'all 6 steps processed despite failures');
+  assert.equal(r.results.length, 7, 'all 7 steps processed despite failures');
   assert.equal(r.ok, false);
   const byLabel = Object.fromEntries(r.results.map((x) => [x.label, x]));
   assert.equal(byLabel['REA CLI 与配套技能'].skipped, true);
@@ -152,7 +152,7 @@ test('installAllBootstrap continues after failures and returns per-item results 
   assert.equal(byLabel['ADB platform-tools'].ok, false);
   assert.equal(byLabel['JADX Bridge 0.7.1'].ok, true);
   assert.equal(byLabel['Ghidra'].ok, false);
-  assert.match(r.summary, /4 项成功\/已就绪，2 项未完成/);
+  assert.match(r.summary, /5 项成功\/已就绪，2 项未完成/);
 });
 
 test('reverse workflow preset injects into system suffix when master on and selected, constant across turns', async () => {

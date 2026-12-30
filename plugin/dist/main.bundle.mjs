@@ -417,6 +417,7 @@ code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; f
 .hot-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
 .hot-chip { border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); border-radius: 99px; padding: 3px 9px; font-size: 11px; cursor: pointer; }
 .hot-chip:hover { color: var(--ok); border-color: var(--ok-line); }
+.hot-chip.active { color: var(--ok); border-color: var(--ok-line); background: var(--ok-tint); font-weight: 600; }
 
 .res-item { padding: 9px 10px; border: 1px solid var(--border); border-radius: 10px; margin-bottom: 7px; cursor: pointer; background: var(--surface); transition: all 140ms ease; }
 .res-item:hover { border-color: var(--ok-line); transform: translateY(-1px); }
@@ -673,12 +674,18 @@ var PANEL_BODY = `<div class="topbar">
 
     <div class="tool-row">
       <div class="tool-top"><span class="control-label">6. Ghidra</span><span class="pill" id="st-ghidra">未检测</span></div>
-      <div class="tool-detail" id="dt-ghidra">543MB 大包：若直连 GitHub 较慢，推荐浏览器/下载器从官方页下好后用「本地 zip 导入」秒解压绑定。</div>
+      <div class="tool-detail" id="dt-ghidra">已内置 14 线程并发加速下载与多镜像自动切换（含官方 SHA-256 校验），慢网也可本地 zip 导入。</div>
       <div class="btn-row">
         <button class="btn sm" data-act="installTool" data-tool="ghidra">在线一键下载解压</button>
         <button class="btn sm ghost" data-act="openGhidraPage">官方 Release 下载页</button>
       </div>
       <div class="input-row"><input class="input" id="localGhZipInput" placeholder="本地 ghidra_*_PUBLIC_*.zip 完整路径" /><button class="btn sm" data-act="installLocalTool" data-tool="ghidra">本地 zip 导入</button></div>
+    </div>
+
+    <div class="tool-row">
+      <div class="tool-top"><span class="control-label">7. Wireshark 抓包分析（tshark / capinfos）</span><span class="pill" id="st-wireshark">未检测</span></div>
+      <div class="tool-detail" id="dt-wireshark">免管理员便携安装官方 Wireshark，自动定位 tshark / capinfos 并写入 REA 环境变量（离线分析 pcap 无需驱动）。</div>
+      <div class="btn-row"><button class="btn sm" data-act="installTool" data-tool="wireshark">一键安装 Wireshark</button></div>
     </div>
 
     <div id="jobProgressBox" style="display:none;margin-top:10px">
@@ -690,7 +697,7 @@ var PANEL_BODY = `<div class="topbar">
   </div>
 
   <div class="card">
-    <div class="sec-head"><div class="sec-title">7. IDA Provider 插件桥一键接入</div><span class="pill" id="idaEnvPill">未配置</span></div>
+    <div class="sec-head"><div class="sec-title">8. IDA Provider 插件桥一键接入</div><span class="pill" id="idaEnvPill">未配置</span></div>
     <div class="sec-hint">需 IDA Pro / IDA Free 9.0+。自动下载预编译桥 DLL 放入用户插件目录并配置 REA_IDA_MCP_CONFIG。</div>
     <div class="btn-row" style="margin-top:0;margin-bottom:8px"><button class="btn ghost sm" data-act="scanIda">自动扫描本机 IDA</button><button class="btn ghost sm" data-act="openIdaDownload">官方 IDA Free 下载页</button></div>
     <div id="idaScanBox" style="margin-bottom:8px"></div>
@@ -992,7 +999,7 @@ var PANEL_SCRIPT = `(function () {
     document.getElementById('reaDot').className = r.mcpConnected ? 'sdot ok' : (r.doctor ? 'sdot warn' : 'sdot');
     var pill = document.getElementById('reaMcpPill');
     pill.className = 'pill ' + (r.mcpConnected ? 'ok' : 'warn');
-    pill.textContent = r.mcpConnected ? ('MCP 已连接 · ' + (r.toolCount || 0) + ' 工具') : 'MCP 未连接';
+    pill.textContent = r.mcpConnected ? ('MCP 已连接 · ' + (r.mcpToolCount || r.toolCount || 0) + ' 工具') : 'MCP 未连接';
     document.getElementById('reaTopPills').innerHTML = '<span class="pill">CLI ' + esc(r.cliVersion || '未知') + '</span>';
     var btn = document.getElementById('reaDoctorBtn'); btn.disabled = !!r.doctorLoading; btn.textContent = r.doctorLoading ? '正在诊断引擎…' : '引擎就绪诊断';
     document.getElementById('reaDoctorHint').textContent = r.doctorLoading ? '检测中' : (r.doctorCheckedAtText ? '上次 ' + r.doctorCheckedAtText : '');
@@ -1018,7 +1025,7 @@ var PANEL_SCRIPT = `(function () {
 
     var bs = state.bootstrapStatus || null;
     document.getElementById('bootstrapStatusSummary').textContent = bs ? ('上次检测：' + (bs.checkedAtText || '') + '（按钮可直接安装或填入路径后点绑定）') : '尚未扫描，点「扫描已装状态」查看本机现状。';
-    var keys = ['reaCli', 'jdk', 'adb', 'frida', 'jadxBridge', 'ghidra'];
+    var keys = ['reaCli', 'jdk', 'adb', 'frida', 'jadxBridge', 'ghidra', 'wireshark'];
     keys.forEach(function (k) {
       var pill = document.getElementById('st-' + k);
       var info = bs && bs.items ? bs.items[k] : null;
@@ -1040,6 +1047,7 @@ var PANEL_SCRIPT = `(function () {
       setInputIfIdle('bindGhidraInput', bs.items.ghidra && bs.items.ghidra.ready ? bs.items.ghidra.path : '', true);
       setInputIfIdle('bindJdkInput', bs.items.jdk && bs.items.jdk.ready ? bs.items.jdk.path : '', true);
       setInputIfIdle('bindJadxInput', bs.items.jadxBridge && bs.items.jadxBridge.ready ? bs.items.jadxBridge.path : '', true);
+      setInputIfIdle('bindTsharkInput', bs.items.wireshark && bs.items.wireshark.ready ? bs.items.wireshark.path : '', true);
       setInputIfIdle('localJadxInput', bs.items.jadxBridge && bs.items.jadxBridge.ready ? bs.items.jadxBridge.path : '', true);
       setInputIfIdle('localGhZipInput', state.lastGhidraZip || '', false);
     }
@@ -1153,6 +1161,14 @@ var PANEL_SCRIPT = `(function () {
   function renderArmorTest() {
     if (!state || !state.armorTest) return;
     var at = state.armorTest;
+    var prefVal = at.selectedModelPref || '';
+    var modelInp = document.getElementById('armorModelInput');
+    if (modelInp && document.activeElement !== modelInp && !modelInp.getAttribute('data-touched') && modelInp.value !== prefVal) modelInp.value = prefVal;
+    document.querySelectorAll('[data-act="armorPickModel"]').forEach(function (chip) {
+      var on = (chip.getAttribute('data-value') || '') === prefVal;
+      chip.classList.toggle('active', on);
+      chip.className = on ? 'hot-chip active' : 'hot-chip';
+    });
     var sel = document.getElementById('armorModelSelect');
     if (sel) {
       var sig = String((at.models || []).length) + ':' + ((at.models || [])[0] ? at.models[0].ref : '');
@@ -1234,7 +1250,11 @@ var PANEL_SCRIPT = `(function () {
   var prevArmorModelSelect = document.getElementById('armorModelSelect');
   if (prevArmorModelSelect) prevArmorModelSelect.addEventListener('change', function () {
     var inp = document.getElementById('armorModelInput');
-    if (inp && prevArmorModelSelect.value) inp.value = prevArmorModelSelect.value;
+    if (inp) {
+      inp.value = prevArmorModelSelect.value || '';
+      inp.removeAttribute('data-touched');
+      alma.postMessage({ type: 'action', action: 'armorPickModel', value: inp.value });
+    }
   });
 
   function renderSettings() {
@@ -1343,7 +1363,7 @@ var PANEL_SCRIPT = `(function () {
       msg.tool = t.getAttribute('data-tool') || '';
       msg.path = msg.tool === 'jadxBridge' ? document.getElementById('localJadxInput').value.trim() : document.getElementById('localGhZipInput').value.trim();
     }
-    if (act === 'armorPickModel') { var mi = document.getElementById('armorModelInput'); if (mi) mi.value = t.getAttribute('data-value') || ''; return; }
+    if (act === 'armorPickModel') { msg.value = t.getAttribute('data-value') || ''; var mi = document.getElementById('armorModelInput'); if (mi) { mi.value = msg.value; mi.removeAttribute('data-touched'); } }
     if (act === 'armorViewRaw') { armorOpenRawKey = t.getAttribute('data-key') || ''; renderArmorTest(); return; }
     if (act === 'armorCloseRaw') { armorOpenRawKey = ''; renderArmorTest(); return; }
     if (act === 'armorTestStart') {
@@ -2325,6 +2345,273 @@ class ReaService {
 import path2 from "node:path";
 import os2 from "node:os";
 import fs2 from "node:fs";
+
+// src/download.js
+async function downloadWithFallback({
+  sources,
+  destPath,
+  onProgress,
+  fetchImpl = globalThis.fetch.bind(globalThis),
+  fsPromises,
+  stallMs = 45000,
+  minSpeedBps = 0,
+  lowSpeedGraceMs = 18000
+}) {
+  if (!Array.isArray(sources) || sources.length === 0)
+    throw new Error("downloadWithFallback 需要至少一个下载源");
+  if (!fsPromises)
+    throw new Error("downloadWithFallback 需要 fsPromises");
+  const tmpPath = destPath + ".part";
+  const errors = [];
+  for (let idx = 0;idx < sources.length; idx++) {
+    const src = sources[idx];
+    const label = src.label || `源 ${idx + 1}`;
+    onProgress?.({ phase: "connecting", sourceLabel: label, sourceIndex: idx, sourcesCount: sources.length, received: 0, total: 0, speedBps: 0 });
+    try {
+      if (idx > 0) {
+        try {
+          await fsPromises.unlink(tmpPath);
+        } catch {}
+      }
+      await downloadSingle({
+        src,
+        label,
+        tmpPath,
+        fetchImpl,
+        fsPromises,
+        stallMs,
+        minSpeedBps,
+        lowSpeedGraceMs,
+        onProgress: (p) => onProgress?.({ ...p, sourceLabel: label, sourceIndex: idx, sourcesCount: sources.length })
+      });
+      try {
+        await fsPromises.unlink(destPath);
+      } catch {}
+      await fsPromises.rename(tmpPath, destPath);
+      const st = await fsPromises.stat(destPath);
+      return { path: destPath, bytes: st.size, sourceLabel: label };
+    } catch (err) {
+      try {
+        await fsPromises.unlink(tmpPath);
+      } catch {}
+      errors.push(`${label}: ${err?.message || String(err)}`);
+      onProgress?.({ phase: "source-failed", sourceLabel: label, message: `${label} 不可用或速度过慢，尝试下一个源…`, received: 0, total: 0, speedBps: 0, sourceIndex: idx, sourcesCount: sources.length });
+    }
+  }
+  throw new Error(`所有下载源均失败 → ${errors.join("；")}`);
+}
+async function downloadSingle({ src, label, tmpPath, fetchImpl, fsPromises, stallMs, minSpeedBps, lowSpeedGraceMs, onProgress }) {
+  const ctrl = new AbortController;
+  let stallTimer = null;
+  const resetStall = () => {
+    if (stallTimer)
+      clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => ctrl.abort(new Error(`下载停滞超过 ${Math.round(stallMs / 1000)}s 无数据`)), stallMs);
+  };
+  resetStall();
+  let handle = null;
+  try {
+    const resp = await fetchImpl(src.url, {
+      method: "GET",
+      headers: { "User-Agent": "Asuna-Workbench-Bootstrap/1.0", ...src.headers || {} },
+      redirect: "follow",
+      signal: ctrl.signal
+    });
+    if (!resp.ok)
+      throw new Error(`HTTP ${resp.status}`);
+    const total = Number(resp.headers?.get?.("content-length")) || Number(src.expectedBytes) || 0;
+    handle = await fsPromises.open(tmpPath, "w");
+    let received = 0;
+    const startTime = Date.now();
+    let lastTick = 0;
+    const writeChunk = async (buf) => {
+      await handle.write(buf);
+      received += buf.length;
+      resetStall();
+      const now = Date.now();
+      if (now - lastTick > 300) {
+        lastTick = now;
+        const elapsedS = Math.max((now - startTime) / 1000, 0.001);
+        const speedBps = received / elapsedS;
+        onProgress({ phase: "downloading", received, total, speedBps });
+      }
+    };
+    if (resp.body && typeof resp.body[Symbol.asyncIterator] === "function") {
+      for await (const chunk of resp.body) {
+        if (ctrl.signal.aborted)
+          throw ctrl.signal.reason || new Error("下载已中止");
+        await writeChunk(Buffer.from(chunk));
+        if (minSpeedBps > 0 && Date.now() - startTime > lowSpeedGraceMs) {
+          const avg = received / ((Date.now() - startTime) / 1000);
+          if (avg < minSpeedBps) {
+            throw new Error(`当前源速度过慢（${(avg / 1024).toFixed(0)} KB/s），自动切换源`);
+          }
+        }
+      }
+    } else {
+      await writeChunk(Buffer.from(await resp.arrayBuffer()));
+    }
+    await handle.close();
+    handle = null;
+    resetStall();
+    if (received <= 0)
+      throw new Error("下载到 0 字节");
+    return received;
+  } finally {
+    if (stallTimer)
+      clearTimeout(stallTimer);
+    if (handle) {
+      try {
+        await handle.close();
+      } catch {}
+    }
+  }
+}
+async function downloadParallelRanges({
+  url,
+  destPath,
+  expectedBytes = 0,
+  connections = 12,
+  chunkSize = 8 * 1024 * 1024,
+  fetchImpl = globalThis.fetch.bind(globalThis),
+  fsPromises,
+  onProgress,
+  chunkTimeoutMs = 120000,
+  maxRetriesPerChunk = 4,
+  signal = null
+}) {
+  if (!fsPromises)
+    throw new Error("downloadParallelRanges 需要 fsPromises");
+  if (signal?.aborted)
+    throw new Error("任务已取消");
+  const headersBase = { "User-Agent": "Asuna-Workbench-Bootstrap/1.0" };
+  const probe = await fetchImpl(url, { method: "GET", headers: { ...headersBase, Range: "bytes=0-0" }, redirect: "follow", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000) });
+  if (probe.status !== 206) {
+    try {
+      await probe.body?.cancel?.();
+    } catch {}
+    throw new Error(`服务器不支持 Range 分段下载（HTTP ${probe.status}）`);
+  }
+  const cr = String(probe.headers?.get?.("content-range") || "");
+  const m = /\/(\d+)\s*$/.exec(cr);
+  const total = Number(m?.[1]) || expectedBytes;
+  try {
+    await probe.body?.cancel?.();
+  } catch {}
+  if (!total || total <= 0)
+    throw new Error("无法获取文件总大小");
+  const tmpPath = destPath + ".par.part";
+  const totalChunks = Math.max(1, Math.ceil(total / chunkSize));
+  const workerCount = Math.max(1, Math.min(connections, totalChunks));
+  let nextIdx = 0, doneChunks = 0, received = 0, failed = false;
+  const inFlight = new Map;
+  const startTime = Date.now();
+  let handle = null;
+  const liveReceived = () => {
+    let s = received;
+    for (const v of inFlight.values())
+      s += v;
+    return s;
+  };
+  const downloadOneChunk = async (idx) => {
+    const start = idx * chunkSize;
+    const end = Math.min(total - 1, start + chunkSize - 1);
+    for (let attempt = 1;attempt <= maxRetriesPerChunk; attempt++) {
+      if (signal?.aborted || failed)
+        throw new Error("任务已取消");
+      const ctrl = new AbortController;
+      let timer = setTimeout(() => ctrl.abort(new Error("分块下载超时")), chunkTimeoutMs);
+      try {
+        const combined = signal && typeof AbortSignal.any === "function" ? AbortSignal.any([signal, ctrl.signal]) : ctrl.signal;
+        const resp = await fetchImpl(url, { method: "GET", headers: { ...headersBase, Range: `bytes=${start}-${end}` }, redirect: "follow", signal: combined });
+        if (resp.status !== 206)
+          throw new Error(`分块返回 HTTP ${resp.status}（期望 206）`);
+        let len = 0;
+        const parts = [];
+        if (resp.body && typeof resp.body[Symbol.asyncIterator] === "function") {
+          for await (const c of resp.body) {
+            const b = Buffer.from(c);
+            parts.push(b);
+            len += b.length;
+            inFlight.set(idx, len);
+          }
+        } else {
+          const b = Buffer.from(await resp.arrayBuffer());
+          parts.push(b);
+          len = b.length;
+          inFlight.set(idx, len);
+        }
+        clearTimeout(timer);
+        timer = null;
+        if (len !== end - start + 1)
+          throw new Error(`分块长度不符（期望 ${end - start + 1}，实收 ${len}）`);
+        const buf = Buffer.concat(parts);
+        inFlight.delete(idx);
+        await handle.write(buf, 0, buf.length, start);
+        received += buf.length;
+        doneChunks += 1;
+        return;
+      } catch (err) {
+        inFlight.delete(idx);
+        if (signal?.aborted)
+          throw new Error("任务已取消");
+        if (attempt === maxRetriesPerChunk || failed)
+          throw new Error(`分块 ${idx} 下载失败：${err?.message || err}`);
+        await new Promise((r) => setTimeout(r, 600 * attempt));
+      } finally {
+        if (timer)
+          clearTimeout(timer);
+      }
+    }
+  };
+  try {
+    handle = await fsPromises.open(tmpPath, "w");
+    const tickTimer = setInterval(() => {
+      const now = Date.now();
+      const elapsedS = Math.max((now - startTime) / 1000, 0.001);
+      onProgress?.({ phase: "downloading", received: liveReceived(), total, speedBps: liveReceived() / elapsedS, doneChunks, totalChunks, parallel: true });
+    }, 400);
+    try {
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (nextIdx < totalChunks && !signal?.aborted && !failed) {
+          const my = nextIdx++;
+          try {
+            await downloadOneChunk(my);
+          } catch (e) {
+            failed = true;
+            throw e;
+          }
+        }
+      });
+      await Promise.all(workers);
+    } finally {
+      clearInterval(tickTimer);
+    }
+    await handle.close();
+    handle = null;
+    const st = await fsPromises.stat(tmpPath);
+    if (st.size !== total)
+      throw new Error(`并发下载总大小不符（期望 ${total}，实际 ${st.size}）`);
+    try {
+      await fsPromises.unlink(destPath);
+    } catch {}
+    await fsPromises.rename(tmpPath, destPath);
+    onProgress?.({ phase: "done", received: total, total, speedBps: total / Math.max((Date.now() - startTime) / 1000, 0.001) });
+    return { path: destPath, bytes: total, parallel: true, connections: workerCount };
+  } catch (err) {
+    if (handle) {
+      try {
+        await handle.close();
+      } catch {}
+    }
+    try {
+      await fsPromises.unlink(tmpPath);
+    } catch {}
+    throw err;
+  }
+}
+
+// src/tool-installer.js
 var IDA_MCP_REPO = "0xshlomil/ida-free-mcp";
 var IDA_ASSET_NAME = "ida_mcp-windows-x64.dll";
 var DEFAULT_IDA_MCP_URL = "http://127.0.0.1:13337/mcp";
@@ -2428,42 +2715,39 @@ class IdaToolInstaller {
       }
     } catch {}
     onProgress?.("查询 ida-free-mcp 最新 GitHub Release…", 8);
-    const release = await this.apiFetchJson(`https://api.github.com/repos/${IDA_MCP_REPO}/releases/latest`, "GET", undefined, 30000);
-    const asset = (release.assets || []).find((a) => a.name === IDA_ASSET_NAME);
-    if (!asset)
-      throw new Error(`最新 Release (${release.tag_name || "?"}) 中找不到 ${IDA_ASSET_NAME} 资产`);
-    onProgress?.(`开始下载 ${asset.name}（约 ${(asset.size / 1048576).toFixed(2)}MB，走 API 通道）…`, 12);
-    const tmpPath = cachePath + ".part";
-    const ctrl = new AbortController;
-    const timer = setTimeout(() => ctrl.abort(), 150000);
+    let asset = null;
     try {
-      const resp = await this.fetchImpl(asset.url, {
-        headers: { "User-Agent": "Asuna-Workbench-Installer", Accept: "application/octet-stream" },
-        redirect: "follow",
-        signal: ctrl.signal
-      });
-      if (!resp.ok)
-        throw new Error(`下载插件失败：HTTP ${resp.status}`);
-      const total = Number(resp.headers?.get?.("content-length")) || asset.size || 0;
-      let received = 0;
-      const handle = await this.fsPromises.open(tmpPath, "w");
-      try {
-        if (resp.body && typeof resp.body[Symbol.asyncIterator] === "function") {
-          for await (const chunk of resp.body) {
-            const buf = Buffer.from(chunk);
-            await handle.write(buf);
-            received += buf.length;
-            const pct = total ? Math.min(52, 12 + Math.round(received / total * 40)) : 30;
-            onProgress?.(`下载插件中 ${(received / 1048576).toFixed(2)} / ${(total / 1048576).toFixed(2)} MB`, pct);
+      const release = await this.apiFetchJson(`https://api.github.com/repos/${IDA_MCP_REPO}/releases/latest`, "GET", undefined, 30000);
+      asset = (release.assets || []).find((a) => a.name === IDA_ASSET_NAME) || null;
+    } catch {}
+    const latestDirect = `https://github.com/${IDA_MCP_REPO}/releases/latest/download/${IDA_ASSET_NAME}`;
+    const browserUrl = asset?.browser_download_url || latestDirect;
+    const sources = [];
+    if (asset?.url)
+      sources.push({ label: "GitHub API 资产通道", url: asset.url, headers: { Accept: "application/octet-stream" }, expectedBytes: asset.size || 0 });
+    sources.push({ label: "GitHub 直链", url: latestDirect, expectedBytes: asset?.size || 0 }, { label: "加速镜像 gh-proxy", url: `https://gh-proxy.com/${browserUrl}`, expectedBytes: asset?.size || 0 }, { label: "加速镜像 ghfast", url: `https://ghfast.top/${browserUrl}`, expectedBytes: asset?.size || 0 });
+    onProgress?.(`开始下载 ${IDA_ASSET_NAME}（多源自动切换）…`, 12);
+    const tmpPath = cachePath + ".part";
+    try {
+      await this.fsPromises.unlink(tmpPath);
+    } catch {}
+    try {
+      await downloadWithFallback({
+        sources,
+        destPath: tmpPath,
+        fetchImpl: this.fetchImpl,
+        fsPromises: this.fsPromises,
+        stallMs: 45000,
+        minSpeedBps: 150 * 1024,
+        lowSpeedGraceMs: 20000,
+        onProgress: (p) => {
+          if (p.phase === "downloading" && p.received) {
+            const total = p.total || 0;
+            const pct = total ? Math.min(52, 12 + Math.round(p.received / total * 40)) : 30;
+            onProgress?.(`下载插件中 ${(p.received / 1048576).toFixed(2)} / ${total ? (total / 1048576).toFixed(2) : "?"} MB（${p.sourceLabel || "下载中"}）`, pct);
           }
-        } else {
-          const arr = new Uint8Array(await resp.arrayBuffer());
-          await handle.write(Buffer.from(arr));
-          received = arr.byteLength;
         }
-      } finally {
-        await handle.close();
-      }
+      });
       const checkBuf = await this.fsPromises.readFile(tmpPath);
       if (!isPeBinary(checkBuf))
         throw new Error("下载的文件不是有效的 Windows PE(DLL) 文件（缺少 MZ 头）");
@@ -2471,7 +2755,6 @@ class IdaToolInstaller {
       onProgress?.("插件 DLL 下载完成并通过 PE 头校验", 55);
       return cachePath;
     } finally {
-      clearTimeout(timer);
       try {
         await this.fsPromises.unlink(tmpPath);
       } catch {}
@@ -2809,273 +3092,6 @@ import fs3 from "node:fs";
 import crypto from "node:crypto";
 import { execFile as execFile2, spawn } from "node:child_process";
 import { promisify as promisify2 } from "node:util";
-
-// src/download.js
-async function downloadWithFallback({
-  sources,
-  destPath,
-  onProgress,
-  fetchImpl = globalThis.fetch.bind(globalThis),
-  fsPromises,
-  stallMs = 45000,
-  minSpeedBps = 0,
-  lowSpeedGraceMs = 18000
-}) {
-  if (!Array.isArray(sources) || sources.length === 0)
-    throw new Error("downloadWithFallback 需要至少一个下载源");
-  if (!fsPromises)
-    throw new Error("downloadWithFallback 需要 fsPromises");
-  const tmpPath = destPath + ".part";
-  const errors = [];
-  for (let idx = 0;idx < sources.length; idx++) {
-    const src = sources[idx];
-    const label = src.label || `源 ${idx + 1}`;
-    onProgress?.({ phase: "connecting", sourceLabel: label, sourceIndex: idx, sourcesCount: sources.length, received: 0, total: 0, speedBps: 0 });
-    try {
-      if (idx > 0) {
-        try {
-          await fsPromises.unlink(tmpPath);
-        } catch {}
-      }
-      await downloadSingle({
-        src,
-        label,
-        tmpPath,
-        fetchImpl,
-        fsPromises,
-        stallMs,
-        minSpeedBps,
-        lowSpeedGraceMs,
-        onProgress: (p) => onProgress?.({ ...p, sourceLabel: label, sourceIndex: idx, sourcesCount: sources.length })
-      });
-      try {
-        await fsPromises.unlink(destPath);
-      } catch {}
-      await fsPromises.rename(tmpPath, destPath);
-      const st = await fsPromises.stat(destPath);
-      return { path: destPath, bytes: st.size, sourceLabel: label };
-    } catch (err) {
-      try {
-        await fsPromises.unlink(tmpPath);
-      } catch {}
-      errors.push(`${label}: ${err?.message || String(err)}`);
-      onProgress?.({ phase: "source-failed", sourceLabel: label, message: `${label} 不可用或速度过慢，尝试下一个源…`, received: 0, total: 0, speedBps: 0, sourceIndex: idx, sourcesCount: sources.length });
-    }
-  }
-  throw new Error(`所有下载源均失败 → ${errors.join("；")}`);
-}
-async function downloadSingle({ src, label, tmpPath, fetchImpl, fsPromises, stallMs, minSpeedBps, lowSpeedGraceMs, onProgress }) {
-  const ctrl = new AbortController;
-  let stallTimer = null;
-  const resetStall = () => {
-    if (stallTimer)
-      clearTimeout(stallTimer);
-    stallTimer = setTimeout(() => ctrl.abort(new Error(`下载停滞超过 ${Math.round(stallMs / 1000)}s 无数据`)), stallMs);
-  };
-  resetStall();
-  let handle = null;
-  try {
-    const resp = await fetchImpl(src.url, {
-      method: "GET",
-      headers: { "User-Agent": "Asuna-Workbench-Bootstrap/1.0", ...src.headers || {} },
-      redirect: "follow",
-      signal: ctrl.signal
-    });
-    if (!resp.ok)
-      throw new Error(`HTTP ${resp.status}`);
-    const total = Number(resp.headers?.get?.("content-length")) || Number(src.expectedBytes) || 0;
-    handle = await fsPromises.open(tmpPath, "w");
-    let received = 0;
-    const startTime = Date.now();
-    let lastTick = 0;
-    const writeChunk = async (buf) => {
-      await handle.write(buf);
-      received += buf.length;
-      resetStall();
-      const now = Date.now();
-      if (now - lastTick > 300) {
-        lastTick = now;
-        const elapsedS = Math.max((now - startTime) / 1000, 0.001);
-        const speedBps = received / elapsedS;
-        onProgress({ phase: "downloading", received, total, speedBps });
-      }
-    };
-    if (resp.body && typeof resp.body[Symbol.asyncIterator] === "function") {
-      for await (const chunk of resp.body) {
-        if (ctrl.signal.aborted)
-          throw ctrl.signal.reason || new Error("下载已中止");
-        await writeChunk(Buffer.from(chunk));
-        if (minSpeedBps > 0 && Date.now() - startTime > lowSpeedGraceMs) {
-          const avg = received / ((Date.now() - startTime) / 1000);
-          if (avg < minSpeedBps) {
-            throw new Error(`当前源速度过慢（${(avg / 1024).toFixed(0)} KB/s），自动切换源`);
-          }
-        }
-      }
-    } else {
-      await writeChunk(Buffer.from(await resp.arrayBuffer()));
-    }
-    await handle.close();
-    handle = null;
-    resetStall();
-    if (received <= 0)
-      throw new Error("下载到 0 字节");
-    return received;
-  } finally {
-    if (stallTimer)
-      clearTimeout(stallTimer);
-    if (handle) {
-      try {
-        await handle.close();
-      } catch {}
-    }
-  }
-}
-async function downloadParallelRanges({
-  url,
-  destPath,
-  expectedBytes = 0,
-  connections = 12,
-  chunkSize = 8 * 1024 * 1024,
-  fetchImpl = globalThis.fetch.bind(globalThis),
-  fsPromises,
-  onProgress,
-  chunkTimeoutMs = 120000,
-  maxRetriesPerChunk = 4,
-  signal = null
-}) {
-  if (!fsPromises)
-    throw new Error("downloadParallelRanges 需要 fsPromises");
-  if (signal?.aborted)
-    throw new Error("任务已取消");
-  const headersBase = { "User-Agent": "Asuna-Workbench-Bootstrap/1.0" };
-  const probe = await fetchImpl(url, { method: "GET", headers: { ...headersBase, Range: "bytes=0-0" }, redirect: "follow", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000) });
-  if (probe.status !== 206) {
-    try {
-      await probe.body?.cancel?.();
-    } catch {}
-    throw new Error(`服务器不支持 Range 分段下载（HTTP ${probe.status}）`);
-  }
-  const cr = String(probe.headers?.get?.("content-range") || "");
-  const m = /\/(\d+)\s*$/.exec(cr);
-  const total = Number(m?.[1]) || expectedBytes;
-  try {
-    await probe.body?.cancel?.();
-  } catch {}
-  if (!total || total <= 0)
-    throw new Error("无法获取文件总大小");
-  const tmpPath = destPath + ".par.part";
-  const totalChunks = Math.max(1, Math.ceil(total / chunkSize));
-  const workerCount = Math.max(1, Math.min(connections, totalChunks));
-  let nextIdx = 0, doneChunks = 0, received = 0, failed = false;
-  const inFlight = new Map;
-  const startTime = Date.now();
-  let handle = null;
-  const liveReceived = () => {
-    let s = received;
-    for (const v of inFlight.values())
-      s += v;
-    return s;
-  };
-  const downloadOneChunk = async (idx) => {
-    const start = idx * chunkSize;
-    const end = Math.min(total - 1, start + chunkSize - 1);
-    for (let attempt = 1;attempt <= maxRetriesPerChunk; attempt++) {
-      if (signal?.aborted || failed)
-        throw new Error("任务已取消");
-      const ctrl = new AbortController;
-      let timer = setTimeout(() => ctrl.abort(new Error("分块下载超时")), chunkTimeoutMs);
-      try {
-        const combined = signal && typeof AbortSignal.any === "function" ? AbortSignal.any([signal, ctrl.signal]) : ctrl.signal;
-        const resp = await fetchImpl(url, { method: "GET", headers: { ...headersBase, Range: `bytes=${start}-${end}` }, redirect: "follow", signal: combined });
-        if (resp.status !== 206)
-          throw new Error(`分块返回 HTTP ${resp.status}（期望 206）`);
-        let len = 0;
-        const parts = [];
-        if (resp.body && typeof resp.body[Symbol.asyncIterator] === "function") {
-          for await (const c of resp.body) {
-            const b = Buffer.from(c);
-            parts.push(b);
-            len += b.length;
-            inFlight.set(idx, len);
-          }
-        } else {
-          const b = Buffer.from(await resp.arrayBuffer());
-          parts.push(b);
-          len = b.length;
-          inFlight.set(idx, len);
-        }
-        clearTimeout(timer);
-        timer = null;
-        if (len !== end - start + 1)
-          throw new Error(`分块长度不符（期望 ${end - start + 1}，实收 ${len}）`);
-        const buf = Buffer.concat(parts);
-        inFlight.delete(idx);
-        await handle.write(buf, 0, buf.length, start);
-        received += buf.length;
-        doneChunks += 1;
-        return;
-      } catch (err) {
-        inFlight.delete(idx);
-        if (signal?.aborted)
-          throw new Error("任务已取消");
-        if (attempt === maxRetriesPerChunk || failed)
-          throw new Error(`分块 ${idx} 下载失败：${err?.message || err}`);
-        await new Promise((r) => setTimeout(r, 600 * attempt));
-      } finally {
-        if (timer)
-          clearTimeout(timer);
-      }
-    }
-  };
-  try {
-    handle = await fsPromises.open(tmpPath, "w");
-    const tickTimer = setInterval(() => {
-      const now = Date.now();
-      const elapsedS = Math.max((now - startTime) / 1000, 0.001);
-      onProgress?.({ phase: "downloading", received: liveReceived(), total, speedBps: liveReceived() / elapsedS, doneChunks, totalChunks, parallel: true });
-    }, 400);
-    try {
-      const workers = Array.from({ length: workerCount }, async () => {
-        while (nextIdx < totalChunks && !signal?.aborted && !failed) {
-          const my = nextIdx++;
-          try {
-            await downloadOneChunk(my);
-          } catch (e) {
-            failed = true;
-            throw e;
-          }
-        }
-      });
-      await Promise.all(workers);
-    } finally {
-      clearInterval(tickTimer);
-    }
-    await handle.close();
-    handle = null;
-    const st = await fsPromises.stat(tmpPath);
-    if (st.size !== total)
-      throw new Error(`并发下载总大小不符（期望 ${total}，实际 ${st.size}）`);
-    try {
-      await fsPromises.unlink(destPath);
-    } catch {}
-    await fsPromises.rename(tmpPath, destPath);
-    onProgress?.({ phase: "done", received: total, total, speedBps: total / Math.max((Date.now() - startTime) / 1000, 0.001) });
-    return { path: destPath, bytes: total, parallel: true, connections: workerCount };
-  } catch (err) {
-    if (handle) {
-      try {
-        await handle.close();
-      } catch {}
-    }
-    try {
-      await fsPromises.unlink(tmpPath);
-    } catch {}
-    throw err;
-  }
-}
-
-// src/bootstrap.js
 var execFileAsync2 = promisify2(execFile2);
 var JADX_OFFICIAL = Object.freeze({
   version: "0.7.1",
@@ -3139,6 +3155,14 @@ async function findDirMatching(fsPromises, rootDir, predicate, maxDepth = 3) {
   if (!await existsAsync(fsPromises, rootDir))
     return null;
   return walk(rootDir, 0);
+}
+async function findTsharkDir(fsPromises, roots) {
+  for (const r of roots.filter(Boolean)) {
+    const d = await findDirMatching(fsPromises, r, async (dir) => existsAsync(fsPromises, path3.join(dir, "tshark.exe")), 6);
+    if (d)
+      return d;
+  }
+  return "";
 }
 
 class BootstrapService {
@@ -3330,6 +3354,31 @@ class BootstrapService {
       fridaVer = v.ok ? v.stdout.trim().split(/\r?\n/)[0] : "";
     }
     out.frida = { ready: Boolean(fridaBin), version: fridaVer, detail: fridaBin ? `Frida ${fridaVer || ""}（${path3.dirname(fridaBin)}）` : "未在托管环境检测到 frida CLI（下方可一键用 Alma 内置 uv 安装）", path: fridaBin };
+    let tsharkExe = "";
+    const envTshark = mcpEnv.REA_TSHARK_COMMAND || "";
+    if (envTshark && await existsAsync(this.fsPromises, envTshark))
+      tsharkExe = envTshark;
+    if (!tsharkExe) {
+      const binDir = await findTsharkDir(this.fsPromises, [path3.join(this.root, "wireshark"), "C:/Program Files/Wireshark", "C:/Program Files (x86)/Wireshark"]);
+      if (binDir)
+        tsharkExe = path3.join(binDir, "tshark.exe");
+    }
+    if (!tsharkExe) {
+      const w = await this.exec("where.exe", ["tshark"], 6000);
+      if (w.ok)
+        tsharkExe = w.stdout.trim().split(/\r?\n/)[0] || "";
+    }
+    let wsVer = "", wsBinDir = tsharkExe ? path3.dirname(tsharkExe) : "";
+    if (tsharkExe) {
+      const v = await this.exec(tsharkExe, ["--version"], 1e4);
+      wsVer = v.ok ? v.stdout.trim().split(/\r?\n/)[0] : "";
+    }
+    out.wireshark = {
+      ready: Boolean(tsharkExe),
+      version: wsVer,
+      path: wsBinDir,
+      detail: tsharkExe ? `tshark 可用（${wsBinDir}）` : "未安装 Wireshark（下方可一键免管理员便携安装并自动接入 REA）"
+    };
     return out;
   }
   async installReaCli({ version = "6.5.0", registry = "https://registry.npmmirror.com" } = {}, onProgress) {
@@ -3558,28 +3607,64 @@ class BootstrapService {
       await this.fsPromises.copyFile(jarPath, target);
     } else {
       onProgress?.({ label: "准备下载 JADX Bridge 0.7.1（40.65MB）…", percent: 2 });
-      const apiAssetUrl = `https://api.github.com/repos/${JADX_OFFICIAL.repo}/releases/assets/571963366`;
-      const sources = [
-        { label: "GitHub API 资产通道", url: apiAssetUrl, headers: { Accept: "application/octet-stream" }, expectedBytes: 42600000 },
-        { label: "加速镜像 gh-proxy", url: `https://gh-proxy.com/${JADX_OFFICIAL.browserUrl}`, expectedBytes: 42600000 },
-        { label: "GitHub 官方直连", url: JADX_OFFICIAL.browserUrl, expectedBytes: 42600000 }
+      let assetId = "571963366";
+      try {
+        const rel = await this._fetchJson(`https://api.github.com/repos/${JADX_OFFICIAL.repo}/releases/tags/${JADX_OFFICIAL.tag}`);
+        const found = (rel?.assets || []).find((a) => a.name === JADX_OFFICIAL.name && a.id);
+        if (found)
+          assetId = String(found.id);
+      } catch {}
+      const apiAssetUrl = `https://api.github.com/repos/${JADX_OFFICIAL.repo}/releases/assets/${assetId}`;
+      const parUrls = [
+        { label: "GitHub 直连并发", url: JADX_OFFICIAL.browserUrl },
+        { label: "ghfast 镜像并发", url: `https://ghfast.top/${JADX_OFFICIAL.browserUrl}` },
+        { label: "gh-proxy 镜像并发", url: `https://gh-proxy.com/${JADX_OFFICIAL.browserUrl}` }
       ];
-      await downloadWithFallback({
-        sources,
-        destPath: target,
-        fetchImpl: this.fetchImpl,
-        fsPromises: this.fsPromises,
-        stallMs: 45000,
-        minSpeedBps: 60 * 1024,
-        lowSpeedGraceMs: 18000,
-        onProgress: (p) => {
-          if (p.phase === "downloading") {
-            const pct = p.total ? 2 + Math.round(p.received / p.total * 68) : 20;
-            onProgress?.({ label: `下载 JADX JAR（${p.sourceLabel}）：${(p.received / 1048576).toFixed(1)} MB（${(p.speedBps / 1024).toFixed(0)} KB/s）`, percent: pct });
-          } else
-            onProgress?.({ label: p.message || `尝试 ${p.sourceLabel}…`, percent: 2 });
-        }
-      });
+      let parOk = false;
+      for (const cand of parUrls) {
+        try {
+          await downloadParallelRanges({
+            url: cand.url,
+            destPath: target,
+            expectedBytes: 42619858,
+            connections: 10,
+            chunkSize: 4 * 1024 * 1024,
+            fetchImpl: this.fetchImpl,
+            fsPromises: this.fsPromises,
+            chunkTimeoutMs: 60000,
+            onProgress: (p) => {
+              if (p.phase === "downloading")
+                onProgress?.({ label: `并发下载 JADX JAR（${cand.label}）：${(p.received / 1048576).toFixed(1)} / 40.65 MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: p.total ? 2 + Math.round(p.received / p.total * 68) : 5 });
+            }
+          });
+          parOk = true;
+          break;
+        } catch {}
+      }
+      if (!parOk) {
+        const sources = [
+          { label: "GitHub API 资产通道", url: apiAssetUrl, headers: { Accept: "application/octet-stream" }, expectedBytes: 42600000 },
+          { label: "加速镜像 ghfast", url: `https://ghfast.top/${JADX_OFFICIAL.browserUrl}`, expectedBytes: 42600000 },
+          { label: "GitHub 官方直连", url: JADX_OFFICIAL.browserUrl, expectedBytes: 42600000 },
+          { label: "加速镜像 gh-proxy", url: `https://gh-proxy.com/${JADX_OFFICIAL.browserUrl}`, expectedBytes: 42600000 }
+        ];
+        await downloadWithFallback({
+          sources,
+          destPath: target,
+          fetchImpl: this.fetchImpl,
+          fsPromises: this.fsPromises,
+          stallMs: 30000,
+          minSpeedBps: 200 * 1024,
+          lowSpeedGraceMs: 15000,
+          onProgress: (p) => {
+            if (p.phase === "downloading") {
+              const pct = p.total ? 2 + Math.round(p.received / p.total * 68) : 20;
+              onProgress?.({ label: `下载 JADX JAR（${p.sourceLabel}）：${(p.received / 1048576).toFixed(1)} MB（${(p.speedBps / 1024).toFixed(0)} KB/s）`, percent: pct });
+            } else
+              onProgress?.({ label: p.message || `尝试 ${p.sourceLabel}…`, percent: 2 });
+          }
+        });
+      }
       onProgress?.({ label: "下载完成，正在校验官方 SHA-256…", percent: 74 });
       const h = await sha256File(target);
       if (h !== JADX_OFFICIAL.sha256) {
@@ -3716,13 +3801,24 @@ class BootstrapService {
       throw new Error("未找到 Alma 内置 uv.exe，也无法使用系统 uv");
     }
     const venvDir = path3.join(this.root, "py-frida");
-    onProgress?.({ label: "使用 Alma 内置 uv 创建 Python 3.12 独立环境（无需系统 Python）…", percent: 10 });
-    const v = await this.exec(this.uvExe, ["venv", venvDir, "--python", "3.12"], 300000);
+    onProgress?.({ label: "使用 Alma 内置 uv 创建 Python 3.12 独立环境（国内镜像源加速）…", percent: 10 });
+    const uvMirrorEnv = { UV_PYTHON_INSTALL_MIRROR: "https://registry.npmmirror.com/-/binary/python-build-standalone/", UV_DEFAULT_INDEX: "https://pypi.tuna.tsinghua.edu.cn/simple" };
+    let v = await this.exec(this.uvExe, ["venv", venvDir, "--python", "3.12"], 300000, uvMirrorEnv);
+    if (!v.ok)
+      v = await this.exec(this.uvExe, ["venv", venvDir, "--python", "3.12"], 300000, { UV_PYTHON_INSTALL_MIRROR: "https://registry.npmmirror.com/-/binary/python-build-standalone/" });
+    if (!v.ok)
+      v = await this.exec(this.uvExe, ["venv", venvDir, "--python", "3.12"], 300000);
     if (!v.ok)
       throw new Error(`uv venv 创建失败：${(v.stderr || v.stdout).slice(-400)}`);
     const pyExe = path3.join(venvDir, "Scripts", "python.exe");
-    onProgress?.({ label: "从 PyPI 安装 frida、frida-tools、objection…", percent: 35 });
-    const p = await this.exec(this.uvExe, ["pip", "install", "--python", pyExe, "frida", "frida-tools", "objection"], 600000);
+    onProgress?.({ label: "安装 frida、frida-tools、objection（优先国内 PyPI 镜像）…", percent: 35 });
+    const pipArgs = ["pip", "install", "--python", pyExe];
+    const packages = ["frida", "frida-tools", "objection"];
+    let p = await this.exec(this.uvExe, [...pipArgs, "--index-url", "https://pypi.tuna.tsinghua.edu.cn/simple", ...packages], 600000);
+    if (!p.ok)
+      p = await this.exec(this.uvExe, [...pipArgs, "--index-url", "https://mirrors.aliyun.com/pypi/simple/", ...packages], 600000);
+    if (!p.ok)
+      p = await this.exec(this.uvExe, [...pipArgs, ...packages], 600000);
     if (!p.ok)
       throw new Error(`uv pip 安装 Frida 失败：${(p.stderr || p.stdout).slice(-400)}`);
     const fridaBin = path3.join(venvDir, "Scripts", "frida.exe");
@@ -3736,6 +3832,114 @@ class BootstrapService {
       throw new Error(`请求 ${url} 失败：HTTP ${r.status}`);
     return r.json();
   }
+  async ensureSevenZip(onProgress = () => {}) {
+    const candidates = [path3.join(this.root, "tools", "7zip"), path3.join(this.root, "tools", "7zip-bootstrap"), "C:/Program Files/7-Zip", "C:/Program Files (x86)/7-Zip"];
+    for (const c of candidates) {
+      const d2 = await findDirMatching(this.fsPromises, c, async (dir) => await existsAsync(this.fsPromises, path3.join(dir, "7z.exe")) && await existsAsync(this.fsPromises, path3.join(dir, "7z.dll")), 3);
+      if (d2)
+        return path3.join(d2, "7z.exe");
+    }
+    const w = await this.exec("where.exe", ["7z.exe"], 5000);
+    if (w.ok) {
+      const first = w.stdout.trim().split(/\r?\n/)[0];
+      if (first && path3.basename(first).toLowerCase() === "7z.exe") {
+        const dir = path3.dirname(first);
+        if (fs3.existsSync(path3.join(dir, "7z.dll")))
+          return first;
+      }
+    }
+    onProgress({ label: "正在引导内置解压器（下载官方 7-Zip MSI 并用 msiexec 免管理员展开）…", percent: 2 });
+    const zipDir = path3.join(this.root, "tools", "7zip-bootstrap");
+    await this.fsPromises.mkdir(zipDir, { recursive: true });
+    const msiPath = path3.join(zipDir, "7z-x64.msi");
+    await downloadWithFallback({
+      sources: [
+        { label: "7-Zip 官方直链", url: "https://7-zip.org/a/7z2501-x64.msi" },
+        { label: "7-Zip 官方备用域名", url: "https://www.7-zip.org/a/7z2501-x64.msi" }
+      ],
+      destPath: msiPath,
+      fetchImpl: this.fetchImpl,
+      fsPromises: this.fsPromises,
+      stallMs: 30000
+    });
+    const outDir = path3.join(zipDir, "extracted");
+    const r = await this.exec("C:\\Windows\\System32\\msiexec.exe", ["/a", msiPath, "/qn", `TARGETDIR=${outDir}`], 120000);
+    if (!r.ok)
+      throw new Error(`7-Zip 引导解压失败（msiexec）：${(r.stderr || r.stdout || "").slice(0, 200)}`);
+    const d = await findDirMatching(this.fsPromises, outDir, async (dir) => await existsAsync(this.fsPromises, path3.join(dir, "7z.exe")) && await existsAsync(this.fsPromises, path3.join(dir, "7z.dll")), 4);
+    if (!d)
+      throw new Error("MSI 展开后未找到完整 7z.exe");
+    await this.fsPromises.rm(msiPath, { force: true }).catch(() => {});
+    return path3.join(d, "7z.exe");
+  }
+  async installWireshark(onProgress = () => {}) {
+    const baseDir = path3.join(this.root, "wireshark");
+    const targetDir = path3.join(baseDir, "portable");
+    await this.fsPromises.mkdir(targetDir, { recursive: true });
+    const installer = path3.join(baseDir, "WiresharkPortable64_latest.paf.exe");
+    const direct = "https://2.na.dl.wireshark.org/win64/WiresharkPortable64_latest.paf.exe";
+    const instSize = await this.fsPromises.stat(installer).then((s) => s.size).catch(() => 0);
+    if (instSize < 50 * 1024 * 1024) {
+      onProgress?.({ label: "下载 Wireshark Portable 官方包（免管理员、免 Npcap 驱动即可离线分析 pcap）…", percent: 3 });
+      let got = false;
+      try {
+        await downloadParallelRanges({
+          url: direct,
+          destPath: installer,
+          connections: 10,
+          chunkSize: 4 * 1024 * 1024,
+          fetchImpl: this.fetchImpl,
+          fsPromises: this.fsPromises,
+          chunkTimeoutMs: 90000,
+          onProgress: (p) => {
+            if (p.phase === "downloading")
+              onProgress?.({ label: `并发下载 Wireshark：${(p.received / 1048576).toFixed(1)} / ${p.total ? (p.total / 1048576).toFixed(0) : "?"} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: p.total ? Math.round(p.received / p.total * 50) : 5 });
+          }
+        });
+        got = true;
+      } catch {}
+      if (!got) {
+        await downloadWithFallback({
+          sources: [
+            { label: "Wireshark NA 官方源 1", url: direct },
+            { label: "Wireshark NA 官方源 2", url: direct.replace("2.na.dl", "1.na.dl") },
+            { label: "Wireshark EU 官方源", url: direct.replace("2.na.dl", "2.eu.dl") }
+          ],
+          destPath: installer,
+          fetchImpl: this.fetchImpl,
+          fsPromises: this.fsPromises,
+          stallMs: 45000,
+          minSpeedBps: 150 * 1024,
+          onProgress: (p) => {
+            if (p.phase === "downloading")
+              onProgress?.({ label: `下载 Wireshark：${(p.received / 1048576).toFixed(1)} MB`, percent: p.total ? Math.round(p.received / p.total * 50) : 5 });
+          }
+        });
+      }
+    }
+    const sevenZip = await this.ensureSevenZip(onProgress);
+    onProgress?.({ label: "正在纯解压释放 Wireshark（7z NSIS 模块，不弹安装窗口）…", percent: 60 });
+    const ex = await this.exec(sevenZip, ["x", "-y", "-tnsis", `-o${targetDir}`, installer], 240000);
+    if (!ex.ok)
+      throw new Error(`Wireshark 解压失败：${(ex.stderr || ex.stdout || "").slice(0, 240)}`);
+    const binDir = await findTsharkDir(this.fsPromises, [targetDir]);
+    if (!binDir)
+      throw new Error("Wireshark 解压后未找到 tshark.exe");
+    const tsharkPath = path3.join(binDir, "tshark.exe");
+    const capinfosPath = path3.join(binDir, "capinfos.exe");
+    const v = await this.exec(tsharkPath, ["--version"], 20000);
+    if (!v.ok)
+      throw new Error(`tshark 运行失败：${(v.stderr || v.stdout || "").slice(0, 200)}`);
+    onProgress?.({ label: "写入 REA_TSHARK_COMMAND / REA_CAPINFOS_COMMAND 并刷新 REA…", percent: 92 });
+    const patch = { REA_TSHARK_COMMAND: tsharkPath };
+    if (await existsAsync(this.fsPromises, capinfosPath))
+      patch.REA_CAPINFOS_COMMAND = capinfosPath;
+    await this.updateReaEnv(patch);
+    await this.fsPromises.rm(installer, { force: true }).catch(() => {});
+    const ver = (v.stdout || "").trim().split(/\r?\n/)[0] || "tshark";
+    onProgress?.({ label: `Wireshark 工具链已就绪：${ver}`, percent: 100 });
+    return { ok: true, path: binDir, tshark: tsharkPath, version: ver };
+  }
   async bindManualPaths({ ghidraDir, jdkDir, jadxJar, wiresharkDir } = {}, onProgress) {
     const patch = {};
     if (ghidraDir) {
@@ -3747,8 +3951,12 @@ class BootstrapService {
     if (jadxJar)
       patch.REA_JADX_MCP_JAR = path3.resolve(jadxJar);
     if (wiresharkDir) {
-      patch.REA_TSHARK_COMMAND = path3.join(path3.resolve(wiresharkDir), "tshark.exe");
-      patch.REA_CAPINFOS_COMMAND = path3.join(path3.resolve(wiresharkDir), "capinfos.exe");
+      const wsRoot = path3.resolve(wiresharkDir);
+      const binDir = await existsAsync(this.fsPromises, path3.join(wsRoot, "tshark.exe")) ? wsRoot : await findTsharkDir(this.fsPromises, [wsRoot]);
+      if (!binDir)
+        throw new Error(`指定目录下未找到 tshark.exe：${wsRoot}`);
+      patch.REA_TSHARK_COMMAND = path3.join(binDir, "tshark.exe");
+      patch.REA_CAPINFOS_COMMAND = path3.join(binDir, "capinfos.exe");
     }
     if (Object.keys(patch).length === 0)
       throw new Error("没有需要绑定的路径（请至少填写一项）");
@@ -3784,7 +3992,8 @@ class BootstrapService {
       { key: "adb", label: "ADB platform-tools", skip: cur.adb.ready && !cur.adb.brokenEnv, run: (p) => this.installAdb(p) },
       { key: "frida", label: "Frida Python 工具链", skip: cur.frida.ready, run: (p) => this.installFrida(p) },
       { key: "jadxBridge", label: "JADX Bridge 0.7.1", skip: cur.jadxBridge.ready, run: (p) => this.installJadxBridge({ mode: "online" }, p) },
-      { key: "ghidra", label: "Ghidra", skip: cur.ghidra.ready, run: (p) => this.installGhidra(ghidraMode === "local" && ghidraZip ? { mode: "local", zipPath: ghidraZip } : { mode: "online" }, p) }
+      { key: "ghidra", label: "Ghidra", skip: cur.ghidra.ready, run: (p) => this.installGhidra(ghidraMode === "local" && ghidraZip ? { mode: "local", zipPath: ghidraZip } : { mode: "online" }, p) },
+      { key: "wireshark", label: "Wireshark（tshark/capinfos）", skip: Boolean(cur.wireshark && cur.wireshark.ready), run: (p) => this.installWireshark(p) }
     ];
     const results = [];
     for (let i = 0;i < steps.length; i++) {
@@ -5125,7 +5334,20 @@ class PanelBridge {
           await this.armorRunner.loadModels(true);
         return { ok: true };
       },
-      armorTestStart: (m) => this.armorRunner ? this.armorRunner.start({ model: m.model || "", mode: m.mode, count: m.count, timeoutSec: m.timeoutSec }) : { started: false },
+      armorPickModel: async (m) => {
+        const v = String(m.value ?? "").trim();
+        s.armorModelPref = v;
+        if (this.armorRunner?.state)
+          this.armorRunner.state.armorModelPref = v;
+        await this.onPersistNow();
+        this.pushUi();
+        return { ok: true, value: v };
+      },
+      armorTestStart: (m) => {
+        s.armorModelPref = String(m.model ?? "").trim();
+        this.onPersistNow();
+        return this.armorRunner ? this.armorRunner.start({ model: s.armorModelPref, mode: m.mode, count: m.count, timeoutSec: m.timeoutSec }) : { started: false };
+      },
       armorTestCancel: () => this.armorRunner ? this.armorRunner.cancel() : { ok: false },
       targetGuideSearch: async (m) => this.guide.search(m.input ?? m.value),
       targetGuideDetail: async (m) => {
@@ -5228,6 +5450,8 @@ class PanelBridge {
             return b.installJadxBridge({ mode: "online" }, p);
           if (tool === "ghidra")
             return b.installGhidra({ mode: "online", signal }, p);
+          if (tool === "wireshark")
+            return b.installWireshark(p);
           throw new Error(`未知安装目标：${tool || "（未提供 tool 参数）"}`);
         });
         return { started: true };
@@ -5958,7 +6182,7 @@ class ArmorTestController {
 // main.js
 var STORAGE_KEY = "delivery-guard-state-v2";
 var LEGACY_STORAGE_KEY = "delivery-guard-state-v1";
-var PLUGIN_VERSION = "1.11.2";
+var PLUGIN_VERSION = "1.11.3";
 var DEFAULT_FALLBACK_CORE = [
   "# 完整交付纪律（插件注入）",
   "- 直接给出完整可运行的实现，不用伪代码、TODO 或“其余略”代替。",
@@ -6251,7 +6475,7 @@ async function activate(context, overrides = {}) {
     onPersistNow: persistNow,
     onSchedulePersist: persist,
     onNotify: (msg, opts) => context.ui.showNotification(msg, opts),
-    onOpenExternal: (url) => openExternalUrl(context, url),
+    onOpenExternal: overrides.onOpenExternal || ((url) => openExternalUrl(context, url)),
     findIdaInstallationsFn: () => findIdaInstallations(),
     getFallbackReaEnv: () => state.mcpConfigsBackup?.rea?.env || null,
     onLinkMcpChange: (flag) => {

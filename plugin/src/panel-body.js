@@ -229,12 +229,18 @@ export const PANEL_BODY = `<div class="topbar">
 
     <div class="tool-row">
       <div class="tool-top"><span class="control-label">6. Ghidra</span><span class="pill" id="st-ghidra">未检测</span></div>
-      <div class="tool-detail" id="dt-ghidra">543MB 大包：若直连 GitHub 较慢，推荐浏览器/下载器从官方页下好后用「本地 zip 导入」秒解压绑定。</div>
+      <div class="tool-detail" id="dt-ghidra">已内置 14 线程并发加速下载与多镜像自动切换（含官方 SHA-256 校验），慢网也可本地 zip 导入。</div>
       <div class="btn-row">
         <button class="btn sm" data-act="installTool" data-tool="ghidra">在线一键下载解压</button>
         <button class="btn sm ghost" data-act="openGhidraPage">官方 Release 下载页</button>
       </div>
       <div class="input-row"><input class="input" id="localGhZipInput" placeholder="本地 ghidra_*_PUBLIC_*.zip 完整路径" /><button class="btn sm" data-act="installLocalTool" data-tool="ghidra">本地 zip 导入</button></div>
+    </div>
+
+    <div class="tool-row">
+      <div class="tool-top"><span class="control-label">7. Wireshark 抓包分析（tshark / capinfos）</span><span class="pill" id="st-wireshark">未检测</span></div>
+      <div class="tool-detail" id="dt-wireshark">免管理员便携安装官方 Wireshark，自动定位 tshark / capinfos 并写入 REA 环境变量（离线分析 pcap 无需驱动）。</div>
+      <div class="btn-row"><button class="btn sm" data-act="installTool" data-tool="wireshark">一键安装 Wireshark</button></div>
     </div>
 
     <div id="jobProgressBox" style="display:none;margin-top:10px">
@@ -246,7 +252,7 @@ export const PANEL_BODY = `<div class="topbar">
   </div>
 
   <div class="card">
-    <div class="sec-head"><div class="sec-title">7. IDA Provider 插件桥一键接入</div><span class="pill" id="idaEnvPill">未配置</span></div>
+    <div class="sec-head"><div class="sec-title">8. IDA Provider 插件桥一键接入</div><span class="pill" id="idaEnvPill">未配置</span></div>
     <div class="sec-hint">需 IDA Pro / IDA Free 9.0+。自动下载预编译桥 DLL 放入用户插件目录并配置 REA_IDA_MCP_CONFIG。</div>
     <div class="btn-row" style="margin-top:0;margin-bottom:8px"><button class="btn ghost sm" data-act="scanIda">自动扫描本机 IDA</button><button class="btn ghost sm" data-act="openIdaDownload">官方 IDA Free 下载页</button></div>
     <div id="idaScanBox" style="margin-bottom:8px"></div>
