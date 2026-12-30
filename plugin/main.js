@@ -411,7 +411,7 @@ export async function activate(context, overrides = {}) {
   );
 
   // ---- UI 注册与绑定 ----
-  const panel = context.ui.createPanel({ id: 'delivery-guard-asuna-workbench-v11', title: 'Asuna工作台', icon: PANEL_ICON, html: buildPanelHtml() });
+  const panel = context.ui.createPanel({ id: 'delivery-guard-asuna-workbench-v11-1', title: 'Asuna工作台', icon: PANEL_ICON, html: buildPanelHtml() });
   const offPanelMsg = panel.onMessage((msg) => bridge.handleMessage(msg));
   disposables.push(offPanelMsg, { dispose() { panel.dispose(); } });
 

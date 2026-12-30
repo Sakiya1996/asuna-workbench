@@ -134,6 +134,7 @@ test('PanelBridge: toolEnv cached without sync disk read per snapshot; bootstrap
     assert.ok(!snapKeys.includes('nudgeDefaults') && !snapKeys.includes('reverseProfilesText') && !snapKeys.includes('tacticProfilesText'));
     const html = buildPanelHtml();
     assert.ok(html.includes('window.__DG_STATIC__ = {') && html.includes('id="page-pentest"') && html.includes('id="targetGuideInput"'));
+    assert.ok(html.includes('::-webkit-scrollbar-button') && html.includes('.tabs::-webkit-scrollbar'));
     console.log('    [metric] slim state snapshot JSON bytes =', Buffer.byteLength(JSON.stringify(pb.snapshot())), '(static maps removed; cache in place)');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

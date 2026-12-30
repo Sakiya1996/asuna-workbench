@@ -315,8 +315,14 @@ var PANEL_CSS = `:root {
   --shadow: 0 1px 2px rgba(0,0,0,0.03), 0 8px 22px rgba(0,0,0,0.04);
   --ease: cubic-bezier(0.32, 0.72, 0, 1);
 }
-* { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: rgba(120, 120, 135, 0.28) transparent; }
+html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); overflow-x: hidden; }
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; border: 0; }
+::-webkit-scrollbar-thumb { background: rgba(120, 120, 135, 0.28); border-radius: 999px; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: rgba(120, 120, 135, 0.52); background-clip: padding-box; }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+::-webkit-scrollbar-corner { display: none; }
 body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif; font-size: 13px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
 code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
 
@@ -329,7 +335,8 @@ code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; f
 .brand-title { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
 .brand-sub { font-size: 11px; color: var(--muted); margin-top: 1px; }
 
-.tabs { display: flex; gap: 12px; padding: 12px 16px 0; border-bottom: 1px solid var(--border); margin-bottom: 14px; overflow-x: auto; }
+.tabs { display: flex; gap: 12px; padding: 12px 16px 0; border-bottom: 1px solid var(--border); margin-bottom: 14px; overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .tab { appearance: none; background: none; border: 0; padding: 8px 2px 10px; cursor: pointer; white-space: nowrap; color: var(--muted); font: 600 12px/1 inherit; position: relative; }
 .tab.active { color: var(--ok); }
 .tab.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--ok-bright); }
@@ -5909,7 +5916,7 @@ async function activate(context, overrides = {}) {
       return { ok: true, activeMemory: [] };
     }
   }));
-  const panel = context.ui.createPanel({ id: "delivery-guard-asuna-workbench-v11", title: "Asuna工作台", icon: PANEL_ICON, html: buildPanelHtml() });
+  const panel = context.ui.createPanel({ id: "delivery-guard-asuna-workbench-v11-1", title: "Asuna工作台", icon: PANEL_ICON, html: buildPanelHtml() });
   const offPanelMsg = panel.onMessage((msg) => bridge.handleMessage(msg));
   disposables.push(offPanelMsg, { dispose() {
     panel.dispose();
