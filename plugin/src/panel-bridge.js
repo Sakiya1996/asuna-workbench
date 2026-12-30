@@ -296,20 +296,20 @@ export class PanelBridge {
         this.pushUi(); await this.onPersistNow();
         this.onNotify(s.reverseProfile === 'off' ? '已关闭逆向工作流预设注入' : (s.reverseProfile === 'auto' ? '已开启逆向自动预判（按目标自选工作流）' : '已应用指定逆向工作流预设'), { type: 'success' });
       },
-      installTool: (m) => { void this.jobs.run(`安装 ${m.tool}…`, (p) => {
+      installTool: (m) => { const tool = m.tool || m.value || ''; void this.jobs.run(`安装 ${tool}…`, (p) => {
         const b = this.bootstrapService;
-        if (m.tool === 'reaCli') return b.installReaCli({ version: m.version || '6.5.0', registry: m.registry || 'https://registry.npmmirror.com' }, p);
-        if (m.tool === 'jdk') return b.installJdk(p);
-        if (m.tool === 'adb') return b.installAdb(p);
-        if (m.tool === 'frida') return b.installFrida(p);
-        if (m.tool === 'jadxBridge') return b.installJadxBridge({ mode: 'online' }, p);
-        if (m.tool === 'ghidra') return b.installGhidra({ mode: 'online' }, p);
-        throw new Error(`未知安装目标：${m.tool}`);
+        if (tool === 'reaCli') return b.installReaCli({ version: m.version || '6.5.0', registry: m.registry || 'https://registry.npmmirror.com' }, p);
+        if (tool === 'jdk') return b.installJdk(p);
+        if (tool === 'adb') return b.installAdb(p);
+        if (tool === 'frida') return b.installFrida(p);
+        if (tool === 'jadxBridge') return b.installJadxBridge({ mode: 'online' }, p);
+        if (tool === 'ghidra') return b.installGhidra({ mode: 'online' }, p);
+        throw new Error(`未知安装目标：${tool || '（未提供 tool 参数）'}`);
       }); return { started: true }; },
-      installLocalTool: (m) => { void this.jobs.run(`本地导入 ${m.tool}…`, (p) => {
-        if (m.tool === 'jadxBridge') return this.bootstrapService.installJadxBridge({ mode: 'local', jarPath: m.path || '' }, p);
-        if (m.tool === 'ghidra') return this.bootstrapService.installGhidra({ mode: 'local', zipPath: m.path || '' }, p);
-        throw new Error(`不支持本地导入的工具：${m.tool}`);
+      installLocalTool: (m) => { const tool = m.tool || m.value || ''; void this.jobs.run(`本地导入 ${tool}…`, (p) => {
+        if (tool === 'jadxBridge') return this.bootstrapService.installJadxBridge({ mode: 'local', jarPath: m.path || '' }, p);
+        if (tool === 'ghidra') return this.bootstrapService.installGhidra({ mode: 'local', zipPath: m.path || '' }, p);
+        throw new Error(`不支持本地导入的工具：${tool || '（未提供 tool 参数）'}`);
       }); return { started: true }; },
       bootstrapAll: (m) => { void this.jobs.run('白板机全套工具补全…', (p) => this.bootstrapService.installAllBootstrap({ reaVersion: m.reaVersion || '6.5.0' }, p)); return { started: true }; },
       openGhidraPage: async () => this.onOpenExternal('https://github.com/NationalSecurityAgency/ghidra/releases'),
@@ -337,10 +337,25 @@ export class PanelBridge {
       absecStart: async () => {
         if (!s.enabled) { this.view.setError('absec', MASTER_OFF_MSG); return; }
         const started = await this.absecService.ensureRunning(true);
-        if (!started) this.view.setError('absec', this.absecService.lastError || 'AboutSecurity 本地服务未能启动，请检查部署目录或 ABSEC_VBS / ABSEC_EXE 配置');
-        if (started) await this.reaService.ensureAboutsecurityMcp?.(this.absecService.baseUrl);
+        if (!started) {
+          if (this.bootstrapService?.installAbsec) {
+            this.view.setError('absec', '本机未检测到 context1337，已自动开始一键部署 AboutSecurity 知识库（下载/解压/注册 MCP 约需 1-2 分钟），请留意任务进度条…');
+            void this.jobs.run('一键部署 AboutSecurity 知识库…', (p) => this.bootstrapService.installAbsec({}, p));
+          } else {
+            this.view.setError('absec', this.absecService.lastError || 'AboutSecurity 本地服务未能启动，请检查部署目录或 ABSEC_VBS / ABSEC_EXE 配置');
+          }
+          await this.view.refreshStatus();
+          return;
+        }
+        await this.reaService.ensureAboutsecurityMcp?.(this.absecService.baseUrl);
         await this.reaService.reconnectMcp('aboutsecurity');
         await this.view.refreshStatus();
+      },
+      absecInstall: (m) => {
+        if (!s.enabled) { this.view.setError('absec', MASTER_OFF_MSG); return; }
+        if (!this.bootstrapService?.installAbsec) { this.view.setError('absec', '当前运行环境不支持自动部署'); return; }
+        void this.jobs.run('一键部署 AboutSecurity 知识库…', (p) => this.bootstrapService.installAbsec({ localZipPath: m.path || '' }, p));
+        return { started: true };
       },
       absecReconnect: async () => {
         if (!s.enabled) { this.view.setError('absec', MASTER_OFF_MSG); return; }

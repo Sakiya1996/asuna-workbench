@@ -535,7 +535,7 @@ var PANEL_BODY = `<div class="topbar">
     <div class="card">
       <div class="sec-head"><div class="sec-title"><span class="sdot" id="absecDot"></span>AboutSecurity 知识库</div><span class="pill" id="absecStatePill">检测中…</span></div>
       <div class="sec-hint" id="absecCounts">正在读取本地服务状态…</div>
-      <div class="btn-row" style="margin-top:0"><button class="btn primary sm" id="absecStartBtn" data-act="absecStart">启动本地服务</button><button class="btn ghost sm" data-act="absecReconnect">重连 MCP</button><button class="btn ghost sm" data-act="integrationsRefresh">刷新状态</button></div>
+      <div class="btn-row" style="margin-top:0"><button class="btn primary sm" id="absecStartBtn" data-act="absecStart">启动本地服务</button><button class="btn sm" id="absecInstallBtn" data-act="absecInstall">一键部署 / 重装</button><button class="btn ghost sm" data-act="absecReconnect">重连 MCP</button><button class="btn ghost sm" data-act="integrationsRefresh">刷新状态</button></div>
     </div>
     <div class="card">
       <div class="sec-head"><div class="sec-title">搜索技能 / 漏洞 / 字典 / Payload</div></div>
@@ -646,9 +646,9 @@ var PANEL_BODY = `<div class="topbar">
     </div>
 
     <div class="tool-row">
-      <div class="tool-top"><span class="control-label">2. 完整 JDK 21</span><span class="pill" id="st-jdk">未检测</span></div>
+      <div class="tool-top"><span class="control-label">2. 完整 JDK 25</span><span class="pill" id="st-jdk">未检测</span></div>
       <div class="tool-detail" id="dt-jdk">Ghidra 与 JADX 必需（且需含 javac / jdk.compiler）。默认走 Azul 官方 CDN 免 GitHub 限速。</div>
-      <div class="btn-row"><button class="btn sm" data-act="installTool" data-tool="jdk">一键安装 JDK 21</button></div>
+      <div class="btn-row"><button class="btn sm" data-act="installTool" data-tool="jdk">一键安装 JDK 25</button></div>
     </div>
 
     <div class="tool-row">
@@ -938,6 +938,9 @@ var PANEL_SCRIPT = `(function () {
     pill.textContent = ab.online ? (mcpOk ? '运行中 · MCP 已连接' : '服务在线 · MCP 待重连') : '服务未运行';
     document.getElementById('absecCounts').textContent = ab.stats ? ab.stats.skills + ' 技能 · ' + ab.stats.dicts + ' 字典 · ' + ab.stats.payloads + ' 载荷 · ' + ab.stats.vulns + ' 漏洞' : '本地 context1337 服务未响应（可一键启动）';
     document.getElementById('absecStartBtn').style.display = ab.online ? 'none' : '';
+    document.getElementById('absecInstallBtn').style.display = ab.online ? 'none' : '';
+    var absecTask = state.installTask || {};
+    document.querySelectorAll('[data-act="absecInstall"]').forEach(function (b) { b.disabled = !!absecTask.running; });
     var as = state.absecSearch || { items: [] };
     var q = document.getElementById('absecQuery'), tp = document.getElementById('absecType');
     if (document.activeElement !== q) q.value = as.query || '';
@@ -1331,11 +1334,13 @@ var PANEL_SCRIPT = `(function () {
     if (act === 'saveReverseProfile') msg.value = document.getElementById('revProfileSelect').value;
     if (act === 'bindPaths') { msg.ghidraDir = document.getElementById('bindGhidraInput').value.trim(); msg.jdkDir = document.getElementById('bindJdkInput').value.trim(); msg.jadxJar = document.getElementById('bindJadxInput').value.trim(); msg.wiresharkDir = document.getElementById('bindTsharkInput').value.trim(); }
     if (act === 'installTool') {
+      msg.tool = t.getAttribute('data-tool') || '';
       msg.version = document.getElementById('reaVerInput').value.trim() || '6.5.0';
       msg.registry = document.getElementById('reaRegSelect').value;
     }
     if (act === 'installLocalTool') {
-      msg.path = t.getAttribute('data-tool') === 'jadxBridge' ? document.getElementById('localJadxInput').value.trim() : document.getElementById('localGhZipInput').value.trim();
+      msg.tool = t.getAttribute('data-tool') || '';
+      msg.path = msg.tool === 'jadxBridge' ? document.getElementById('localJadxInput').value.trim() : document.getElementById('localGhZipInput').value.trim();
     }
     if (act === 'armorPickModel') { var mi = document.getElementById('armorModelInput'); if (mi) mi.value = t.getAttribute('data-value') || ''; return; }
     if (act === 'armorViewRaw') { armorOpenRawKey = t.getAttribute('data-key') || ''; renderArmorTest(); return; }
@@ -2161,10 +2166,26 @@ class ReaService {
   }
   setExtraEnv(patch) {
     this.extraEnv = { ...this.extraEnv, ...patch || {} };
+    this.doctorCache = null;
+  }
+  _readMcpEnv() {
+    try {
+      const raw = JSON.parse(this.fsImpl.readFileSync(this.mcpJsonPath, "utf8"));
+      const env = raw?.mcpServers?.rea?.env || {};
+      const out = {};
+      for (const [k, v] of Object.entries(env))
+        if (typeof v === "string" && v)
+          out[k] = v;
+      return out;
+    } catch {
+      return {};
+    }
+  }
+  _execEnv() {
+    return { ...process.env, ...this._readMcpEnv(), ...this.extraEnv };
   }
   _scriptSearchOpts() {
-    const mergedEnv = { ...process.env, ...this.extraEnv };
-    const opts = { fsImpl: this.fsImpl, env: mergedEnv, mcpJsonPath: this.mcpJsonPath };
+    const opts = { fsImpl: this.fsImpl, env: this._execEnv(), mcpJsonPath: this.mcpJsonPath };
     if (this.toolchainRoot)
       opts.toolchainRoot = this.toolchainRoot;
     return opts;
@@ -2187,7 +2208,7 @@ class ReaService {
     if (!script)
       return "";
     try {
-      const { stdout } = await this.execImpl(this.nodeExe, [script, "--version"], { timeout: 15000, windowsHide: true, maxBuffer: 1024 * 1024, env: { ...process.env, ...this.extraEnv } });
+      const { stdout } = await this.execImpl(this.nodeExe, [script, "--version"], { timeout: 15000, windowsHide: true, maxBuffer: 1024 * 1024, env: this._execEnv() });
       this._versionCache = String(stdout || "").trim().split(/\r?\n/)[0] || "";
     } catch {}
     return this._versionCache;
@@ -2212,7 +2233,7 @@ class ReaService {
     this.reaScript = script;
     let stdout = "";
     try {
-      const res = await this.execImpl(this.nodeExe, [script, "doctor", "--json"], { timeout: 60000, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ...this.extraEnv } });
+      const res = await this.execImpl(this.nodeExe, [script, "doctor", "--json"], { timeout: 60000, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: this._execEnv() });
       stdout = res?.stdout || "";
     } catch (err) {
       if (err && !err.killed && typeof err.stdout === "string" && err.stdout.trim()) {
@@ -2233,6 +2254,38 @@ class ReaService {
       const e = new Error("doctor 输出解析失败（非有效 JSON）");
       e.isDoctorFailure = true;
       throw e;
+    }
+  }
+  async repairBrokenReaMcp() {
+    let raw = {};
+    try {
+      raw = JSON.parse(this.fsImpl.readFileSync(this.mcpJsonPath, "utf8"));
+    } catch {
+      return { ok: true, changed: false, reason: "no-mcp-json" };
+    }
+    const existing = raw?.mcpServers?.rea;
+    if (!existing)
+      return { ok: true, changed: false, reason: "not-configured" };
+    const args = Array.isArray(existing.args) ? existing.args : [];
+    const listed = args.find((a) => typeof a === "string" && a.endsWith("rea.mjs"));
+    if (listed && safeExists(this.fsImpl, listed))
+      return { ok: true, changed: false, reason: "healthy" };
+    const script = this._resolveScript();
+    if (!script)
+      return { ok: false, changed: false, reason: "no-local-rea-script" };
+    const nextCfg = { ...existing, command: this.nodeExe, args: [script, "mcp"], env: existing.env || {} };
+    try {
+      const resp = await this.fetchImpl(`${this.almaBaseUrl}/api/mcp-servers/rea`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "rea", config: nextCfg })
+      });
+      if (!resp?.ok)
+        return { ok: false, changed: false, error: `HTTP ${resp?.status}` };
+      await this.reconnectMcp("rea");
+      return { ok: true, changed: true, reaScript: script };
+    } catch (err) {
+      return { ok: false, changed: false, error: String(err?.message || err) };
     }
   }
   async ensureAboutsecurityMcp(baseUrl = DEFAULT_ABSEC_BASE) {
@@ -2753,7 +2806,7 @@ import path3 from "node:path";
 import os3 from "node:os";
 import fs3 from "node:fs";
 import crypto from "node:crypto";
-import { execFile as execFile2 } from "node:child_process";
+import { execFile as execFile2, spawn } from "node:child_process";
 import { promisify as promisify2 } from "node:util";
 
 // src/download.js
@@ -2888,6 +2941,12 @@ var JADX_OFFICIAL = Object.freeze({
   name: "jadx-headless-mcp-0.7.1-all.jar",
   browserUrl: "https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.7.1/jadx-headless-mcp-0.7.1-all.jar"
 });
+var ABSEC_WIN_BUNDLE = Object.freeze({
+  tag: "context1337-win-x64-v0.9.2",
+  name: "context1337-windows-x64.zip",
+  browserUrl: "https://github.com/Sakiya1996/asuna-workbench/releases/download/context1337-win-x64-v0.9.2/context1337-windows-x64.zip",
+  sha256: "2fe98e96ca817593fe78c9c25bb7f67f0e0d6cd0c0da14f25c7d55116ac277b2"
+});
 var GOOGLE_PLATFORM_TOOLS_URL = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip";
 var TAR_EXE = "C:\\Windows\\System32\\tar.exe";
 var ALMA_LOCAL = process.env.LOCALAPPDATA || path3.join(os3.homedir(), "AppData", "Local");
@@ -2948,6 +3007,7 @@ class BootstrapService {
     this.execImpl = opts.execImpl || execFileAsync2;
     this.sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.reaService = opts.reaService || null;
+    this.absecService = opts.absecService || null;
     this.nodeExe = opts.nodeExe || (fs3.existsSync(DEFAULT_NODE_EXE) ? DEFAULT_NODE_EXE : process.execPath);
     this.uvExe = opts.uvExe || (fs3.existsSync(ALMA_BUNDLED_UV) ? ALMA_BUNDLED_UV : "uv");
     this.tarExe = opts.tarExe || TAR_EXE;
@@ -2992,6 +3052,7 @@ class BootstrapService {
         } catch {}
       }
     }
+    this.reaService?.setExtraEnv?.(env);
     return env;
   }
   async exec(cmd, args, timeoutMs = 30000, extraEnv = {}) {
@@ -3196,9 +3257,107 @@ class BootstrapService {
     onProgress?.({ label: `REA MCP 已指向新版本并请求重连；${skillMsg}`, percent: 100 });
     return { ok: true, reaScript, version, skillMsg };
   }
+  async installAbsec({ url = "", localZipPath = "", destDir = "", force = false } = {}, onProgress = () => {}) {
+    const baseDir = destDir || process.env.ABSEC_HOME || path3.join(ALMA_LOCAL, "context1337");
+    const dataDir = path3.join(baseDir, "data");
+    const exePath = path3.join(baseDir, "absec.exe");
+    const vbsPath = path3.join(baseDir, "context1337-hidden.vbs");
+    await this.fsPromises.mkdir(baseDir, { recursive: true });
+    const hasFiles = await existsAsync(this.fsPromises, exePath) && await existsAsync(this.fsPromises, path3.join(dataDir, "builtin.db"));
+    if (!hasFiles || force || localZipPath) {
+      let zipPath = localZipPath;
+      if (!zipPath) {
+        zipPath = path3.join(this.root, "downloads", ABSEC_WIN_BUNDLE.name);
+        const primary = url || ABSEC_WIN_BUNDLE.browserUrl;
+        const sources = [
+          { label: "GitHub Release", url: primary },
+          { label: "ghfast 加速镜像", url: `https://ghfast.top/${primary}` },
+          { label: "gh-proxy 加速镜像", url: `https://gh-proxy.com/${primary}` }
+        ];
+        await downloadWithFallback({
+          sources,
+          destPath: zipPath,
+          fetchImpl: this.fetchImpl,
+          fsPromises: this.fsPromises,
+          stallMs: 60000,
+          onProgress: (p) => {
+            if (p.phase === "downloading") {
+              const pct = p.total ? Math.round(p.received / p.total * 50) : 5;
+              onProgress({ label: `下载 AboutSecurity 知识库包：${(p.received / 1048576).toFixed(1)} / ${p.total ? (p.total / 1048576).toFixed(0) : "?"} MB`, percent: pct });
+            } else
+              onProgress({ label: p.message || `连接 ${p.sourceLabel}…`, percent: 2 });
+          }
+        });
+        if (ABSEC_WIN_BUNDLE.sha256 && !(await sha256File(zipPath) === ABSEC_WIN_BUNDLE.sha256)) {
+          await this.fsPromises.rm(zipPath, { force: true }).catch(() => {});
+          throw new Error("context1337 知识库包 SHA-256 校验失败，已删除损坏压缩包");
+        }
+      }
+      onProgress({ label: `正在解压知识库到 ${baseDir}…`, percent: 55 });
+      await this.extractArchive(zipPath, baseDir, onProgress);
+      if (!localZipPath)
+        await this.fsPromises.rm(zipPath, { force: true }).catch(() => {});
+      if (!await existsAsync(this.fsPromises, exePath))
+        throw new Error("解压后未找到 absec.exe（压缩包根目录需直接包含 absec.exe 与 data/）");
+    }
+    if (!await existsAsync(this.fsPromises, vbsPath)) {
+      const vbs = [
+        "Option Explicit",
+        "Dim sh, fso, baseDir, exePath, dataDir, logPath, cmd",
+        'Set sh = CreateObject("WScript.Shell")',
+        'Set fso = CreateObject("Scripting.FileSystemObject")',
+        "baseDir = fso.GetParentFolderName(WScript.ScriptFullName)",
+        'exePath = baseDir & "\\absec.exe"',
+        'dataDir = baseDir & "\\data"',
+        'logPath = baseDir & "\\context1337.log"',
+        'cmd = "cmd.exe /c """ & Chr(34) & exePath & Chr(34) & " serve --port 1337 --data-dir " & Chr(34) & dataDir & Chr(34) & " >> " & Chr(34) & logPath & Chr(34) & " 2>&1"""',
+        "sh.Run cmd, 0, False",
+        ""
+      ].join(`\r
+`);
+      await this.fsPromises.writeFile(vbsPath, vbs, "utf8");
+    }
+    onProgress({ label: "正在注册 aboutsecurity MCP 并启动本地服务…", percent: 75 });
+    const baseUrl = this.absecService?.baseUrl || process.env.ABSEC_BASE_URL || "http://127.0.0.1:1337";
+    try {
+      const raw = this.readMcpJson();
+      if (!raw.mcpServers?.aboutsecurity) {
+        await this.fetchImpl(`${this.almaBaseUrl}/api/mcp-servers`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "aboutsecurity", config: { url: `${baseUrl.replace(/\/+$/, "")}/mcp`, transport: "streamable-http" } })
+        });
+      }
+    } catch {}
+    let online = false;
+    if (this.absecService) {
+      this.absecService.vbsPath = vbsPath;
+      this.absecService.dataDir = dataDir;
+      online = await this.absecService.ensureRunning(true);
+      await this.reaService?.ensureAboutsecurityMcp?.(baseUrl);
+      await this.reaService?.reconnectMcp?.("aboutsecurity");
+    } else {
+      try {
+        const child = spawn("wscript.exe", [vbsPath], { detached: true, stdio: "ignore", windowsHide: true });
+        child.unref?.();
+      } catch {}
+      for (let i = 0;i < 20 && !online; i++) {
+        await this.sleep(500);
+        try {
+          const r = await this.fetchImpl(`${baseUrl.replace(/\/+$/, "")}/api/health`);
+          online = Boolean(r.ok);
+        } catch {}
+      }
+      await this.fetchImpl(`${this.almaBaseUrl}/api/mcp-client/reconnect/aboutsecurity`, { method: "POST" }).catch(() => {});
+    }
+    onProgress({ label: online ? "AboutSecurity 本地服务与 MCP 已就绪" : "知识库文件已部署，但服务未在预期时间内上线，请查看安装目录 context1337.log", percent: 100 });
+    if (!online)
+      throw new Error("知识库已部署到 " + baseDir + "，但服务 10 秒内未响应 /api/health（请检查端口 1337 占用或查看 context1337.log）");
+    return { ok: true, home: baseDir, vbsPath, dataDir, online };
+  }
   async installJdk(onProgress) {
-    onProgress?.({ label: "查询 Azul Zulu JDK 21 官方 CDN 包信息…", percent: 3 });
-    const api = "https://api.azul.com/metadata/v1/zulu/packages/?java_version=21&os=windows&arch=x64&archive_type=zip&java_package_type=jdk&release_status=ga&latest=true&page_size=20";
+    onProgress?.({ label: "查询 Azul Zulu JDK 25 官方 CDN 包信息…", percent: 3 });
+    const api = "https://api.azul.com/metadata/v1/zulu/packages/?java_version=25&os=windows&arch=x64&archive_type=zip&java_package_type=jdk&release_status=ga&latest=true&page_size=20";
     const resp = await this.fetchImpl(api, { signal: AbortSignal.timeout(20000) });
     if (!resp.ok)
       throw new Error(`Azul 元数据接口失败：HTTP ${resp.status}`);
@@ -3208,11 +3367,15 @@ class BootstrapService {
       return u.endsWith(".zip") && !/crac|-fx/i.test(u);
     });
     if (!pkg)
-      throw new Error("Azul 返回列表中没有标准 Zulu JDK 21 zip 包");
-    const zipPath = path3.join(this.root, "jdk21.zip");
+      throw new Error("Azul 返回列表中没有标准 Zulu JDK 25 zip 包");
+    const zipPath = path3.join(this.root, "jdk25.zip");
     await this.fsPromises.mkdir(this.root, { recursive: true });
     await downloadWithFallback({
-      sources: [{ label: "Azul Zulu CDN", url: pkg.download_url }],
+      sources: [
+        { label: "Azul Zulu CDN", url: pkg.download_url },
+        { label: "Azul Zulu CDN（断流重试 1）", url: pkg.download_url },
+        { label: "Azul Zulu CDN（断流重试 2）", url: pkg.download_url }
+      ],
       destPath: zipPath,
       fetchImpl: this.fetchImpl,
       fsPromises: this.fsPromises,
@@ -3220,12 +3383,12 @@ class BootstrapService {
       onProgress: (p) => {
         if (p.phase === "downloading") {
           const pct = p.total ? Math.round(p.received / p.total * 60) : 20;
-          onProgress?.({ label: `下载 JDK 21：${(p.received / 1048576).toFixed(1)} / ${p.total ? (p.total / 1048576).toFixed(0) : "?"} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: pct });
+          onProgress?.({ label: `下载 JDK 25：${(p.received / 1048576).toFixed(1)} / ${p.total ? (p.total / 1048576).toFixed(0) : "?"} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: pct });
         } else
           onProgress?.({ label: p.message || `连接 ${p.sourceLabel}…`, percent: 2 });
       }
     });
-    const extractTo = path3.join(this.root, "jdk", `zulu21-${Date.now()}`);
+    const extractTo = path3.join(this.root, "jdk", `zulu25-${Date.now()}`);
     await this.extractArchive(zipPath, extractTo, onProgress);
     const jdkDir = await findDirMatching(this.fsPromises, extractTo, async (d) => await existsAsync(this.fsPromises, path3.join(d, "bin", "java.exe")) && await existsAsync(this.fsPromises, path3.join(d, "bin", "javac.exe")), 3);
     if (!jdkDir)
@@ -3235,7 +3398,7 @@ class BootstrapService {
     try {
       await this.fsPromises.unlink(zipPath);
     } catch {}
-    onProgress?.({ label: `JDK 21 就绪：${jdkDir}`, percent: 100 });
+    onProgress?.({ label: `JDK 25 就绪：${jdkDir}`, percent: 100 });
     return { ok: true, path: jdkDir };
   }
   async installJadxBridge({ mode = "online", jarPath = "" } = {}, onProgress) {
@@ -3428,7 +3591,7 @@ class BootstrapService {
     const cur = await this.detectTools();
     const steps = [
       { key: "reaCli", label: "REA CLI 与配套技能", skip: cur.reaCli.ready, run: (p) => this.installReaCli({ version: reaVersion || "6.5.0" }, p) },
-      { key: "jdk", label: "完整 JDK 21", skip: cur.jdk.ready, run: (p) => this.installJdk(p) },
+      { key: "jdk", label: "完整 JDK 25", skip: cur.jdk.ready, run: (p) => this.installJdk(p) },
       { key: "adb", label: "ADB platform-tools", skip: cur.adb.ready && !cur.adb.brokenEnv, run: (p) => this.installAdb(p) },
       { key: "frida", label: "Frida Python 工具链", skip: cur.frida.ready, run: (p) => this.installFrida(p) },
       { key: "jadxBridge", label: "JADX Bridge 0.7.1", skip: cur.jadxBridge.ready, run: (p) => this.installJadxBridge({ mode: "online" }, p) },
@@ -4858,31 +5021,33 @@ class PanelBridge {
         this.onNotify(s.reverseProfile === "off" ? "已关闭逆向工作流预设注入" : s.reverseProfile === "auto" ? "已开启逆向自动预判（按目标自选工作流）" : "已应用指定逆向工作流预设", { type: "success" });
       },
       installTool: (m) => {
-        this.jobs.run(`安装 ${m.tool}…`, (p) => {
+        const tool = m.tool || m.value || "";
+        this.jobs.run(`安装 ${tool}…`, (p) => {
           const b = this.bootstrapService;
-          if (m.tool === "reaCli")
+          if (tool === "reaCli")
             return b.installReaCli({ version: m.version || "6.5.0", registry: m.registry || "https://registry.npmmirror.com" }, p);
-          if (m.tool === "jdk")
+          if (tool === "jdk")
             return b.installJdk(p);
-          if (m.tool === "adb")
+          if (tool === "adb")
             return b.installAdb(p);
-          if (m.tool === "frida")
+          if (tool === "frida")
             return b.installFrida(p);
-          if (m.tool === "jadxBridge")
+          if (tool === "jadxBridge")
             return b.installJadxBridge({ mode: "online" }, p);
-          if (m.tool === "ghidra")
+          if (tool === "ghidra")
             return b.installGhidra({ mode: "online" }, p);
-          throw new Error(`未知安装目标：${m.tool}`);
+          throw new Error(`未知安装目标：${tool || "（未提供 tool 参数）"}`);
         });
         return { started: true };
       },
       installLocalTool: (m) => {
-        this.jobs.run(`本地导入 ${m.tool}…`, (p) => {
-          if (m.tool === "jadxBridge")
+        const tool = m.tool || m.value || "";
+        this.jobs.run(`本地导入 ${tool}…`, (p) => {
+          if (tool === "jadxBridge")
             return this.bootstrapService.installJadxBridge({ mode: "local", jarPath: m.path || "" }, p);
-          if (m.tool === "ghidra")
+          if (tool === "ghidra")
             return this.bootstrapService.installGhidra({ mode: "local", zipPath: m.path || "" }, p);
-          throw new Error(`不支持本地导入的工具：${m.tool}`);
+          throw new Error(`不支持本地导入的工具：${tool || "（未提供 tool 参数）"}`);
         });
         return { started: true };
       },
@@ -4934,12 +5099,31 @@ class PanelBridge {
           return;
         }
         const started = await this.absecService.ensureRunning(true);
-        if (!started)
-          this.view.setError("absec", this.absecService.lastError || "AboutSecurity 本地服务未能启动，请检查部署目录或 ABSEC_VBS / ABSEC_EXE 配置");
-        if (started)
-          await this.reaService.ensureAboutsecurityMcp?.(this.absecService.baseUrl);
+        if (!started) {
+          if (this.bootstrapService?.installAbsec) {
+            this.view.setError("absec", "本机未检测到 context1337，已自动开始一键部署 AboutSecurity 知识库（下载/解压/注册 MCP 约需 1-2 分钟），请留意任务进度条…");
+            this.jobs.run("一键部署 AboutSecurity 知识库…", (p) => this.bootstrapService.installAbsec({}, p));
+          } else {
+            this.view.setError("absec", this.absecService.lastError || "AboutSecurity 本地服务未能启动，请检查部署目录或 ABSEC_VBS / ABSEC_EXE 配置");
+          }
+          await this.view.refreshStatus();
+          return;
+        }
+        await this.reaService.ensureAboutsecurityMcp?.(this.absecService.baseUrl);
         await this.reaService.reconnectMcp("aboutsecurity");
         await this.view.refreshStatus();
+      },
+      absecInstall: (m) => {
+        if (!s.enabled) {
+          this.view.setError("absec", MASTER_OFF_MSG);
+          return;
+        }
+        if (!this.bootstrapService?.installAbsec) {
+          this.view.setError("absec", "当前运行环境不支持自动部署");
+          return;
+        }
+        this.jobs.run("一键部署 AboutSecurity 知识库…", (p) => this.bootstrapService.installAbsec({ localZipPath: m.path || "" }, p));
+        return { started: true };
       },
       absecReconnect: async () => {
         if (!s.enabled) {
@@ -5621,7 +5805,9 @@ async function activate(context, overrides = {}) {
 - 小绿灯已点亮，明日奈人格持续生效，无需重复输入启动词。`);
   const absecSvc = overrides.absecService || new AbsecService;
   const reaSvc = overrides.reaService || new ReaService;
-  const bootstrapSvc = overrides.bootstrapService || new BootstrapService({ reaService: reaSvc });
+  const bootstrapSvc = overrides.bootstrapService || new BootstrapService({ reaService: reaSvc, absecService: absecSvc });
+  if (!overrides.reaService)
+    reaSvc.repairBrokenReaMcp?.().catch(() => {});
   const almaBaseUrl = `http://127.0.0.1:${process.env.ALMA_PORT || 23001}`;
   const mcpJsonPath = path4.join(os4.homedir(), ".config", "alma", "mcp.json");
   const storageDir = path4.join(context.storagePath || path4.join(os4.homedir(), ".config", "alma", "plugins-data", context.id), "toolchain");

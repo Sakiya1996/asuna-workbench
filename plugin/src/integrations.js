@@ -445,11 +445,26 @@ export class ReaService {
 
   setExtraEnv(patch) {
     this.extraEnv = { ...this.extraEnv, ...(patch || {}) };
+    this.doctorCache = null;
+  }
+
+  _readMcpEnv() {
+    try {
+      const raw = JSON.parse(this.fsImpl.readFileSync(this.mcpJsonPath, 'utf8'));
+      const env = raw?.mcpServers?.rea?.env || {};
+      const out = {};
+      for (const [k, v] of Object.entries(env)) if (typeof v === 'string' && v) out[k] = v;
+      return out;
+    } catch { return {}; }
+  }
+
+  // doctor / version 子进程环境必须与 REA MCP 实际运行环境一致：合并 mcp.json 中持久化的 REA_JADX_MCP_JAR、GHIDRA_INSTALL_DIR 等
+  _execEnv() {
+    return { ...process.env, ...this._readMcpEnv(), ...this.extraEnv };
   }
 
   _scriptSearchOpts() {
-    const mergedEnv = { ...process.env, ...this.extraEnv };
-    const opts = { fsImpl: this.fsImpl, env: mergedEnv, mcpJsonPath: this.mcpJsonPath };
+    const opts = { fsImpl: this.fsImpl, env: this._execEnv(), mcpJsonPath: this.mcpJsonPath };
     if (this.toolchainRoot) opts.toolchainRoot = this.toolchainRoot;
     return opts;
   }
@@ -472,7 +487,7 @@ export class ReaService {
     const script = this._resolveScript();
     if (!script) return '';
     try {
-      const { stdout } = await this.execImpl(this.nodeExe, [script, '--version'], { timeout: 15000, windowsHide: true, maxBuffer: 1024 * 1024, env: { ...process.env, ...this.extraEnv } });
+      const { stdout } = await this.execImpl(this.nodeExe, [script, '--version'], { timeout: 15000, windowsHide: true, maxBuffer: 1024 * 1024, env: this._execEnv() });
       this._versionCache = String(stdout || '').trim().split(/\r?\n/)[0] || '';
     } catch { /* keep old cache */ }
     return this._versionCache;
@@ -495,7 +510,7 @@ export class ReaService {
     this.reaScript = script;
     let stdout = '';
     try {
-      const res = await this.execImpl(this.nodeExe, [script, 'doctor', '--json'], { timeout: 60000, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ...this.extraEnv } });
+      const res = await this.execImpl(this.nodeExe, [script, 'doctor', '--json'], { timeout: 60000, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: this._execEnv() });
       stdout = res?.stdout || '';
     } catch (err) {
       // rea doctor 存在未就绪可选引擎时会退出码 1，但 stdout 仍是完整合法 JSON
@@ -517,6 +532,30 @@ export class ReaService {
       const e = new Error('doctor 输出解析失败（非有效 JSON）');
       e.isDoctorFailure = true;
       throw e;
+    }
+  }
+
+  async repairBrokenReaMcp() {
+    let raw = {};
+    try { raw = JSON.parse(this.fsImpl.readFileSync(this.mcpJsonPath, 'utf8')); } catch { return { ok: true, changed: false, reason: 'no-mcp-json' }; }
+    const existing = raw?.mcpServers?.rea;
+    if (!existing) return { ok: true, changed: false, reason: 'not-configured' }; // 不擅自新增用户未配置的 MCP
+    const args = Array.isArray(existing.args) ? existing.args : [];
+    const listed = args.find((a) => typeof a === 'string' && a.endsWith('rea.mjs'));
+    if (listed && safeExists(this.fsImpl, listed)) return { ok: true, changed: false, reason: 'healthy' };
+    const script = this._resolveScript();
+    if (!script) return { ok: false, changed: false, reason: 'no-local-rea-script' };
+    const nextCfg = { ...existing, command: this.nodeExe, args: [script, 'mcp'], env: existing.env || {} };
+    try {
+      const resp = await this.fetchImpl(`${this.almaBaseUrl}/api/mcp-servers/rea`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'rea', config: nextCfg }),
+      });
+      if (!resp?.ok) return { ok: false, changed: false, error: `HTTP ${resp?.status}` };
+      await this.reconnectMcp('rea');
+      return { ok: true, changed: true, reaScript: script };
+    } catch (err) {
+      return { ok: false, changed: false, error: String(err?.message || err) };
     }
   }
 

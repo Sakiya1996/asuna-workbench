@@ -148,7 +148,7 @@ test('installAllBootstrap continues after failures and returns per-item results 
   assert.equal(r.ok, false);
   const byLabel = Object.fromEntries(r.results.map((x) => [x.label, x]));
   assert.equal(byLabel['REA CLI 与配套技能'].skipped, true);
-  assert.equal(byLabel['完整 JDK 21'].ok, true);
+  assert.equal(byLabel['完整 JDK 25'].ok, true);
   assert.equal(byLabel['ADB platform-tools'].ok, false);
   assert.equal(byLabel['JADX Bridge 0.7.1'].ok, true);
   assert.equal(byLabel['Ghidra'].ok, false);

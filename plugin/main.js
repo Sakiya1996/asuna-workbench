@@ -61,7 +61,9 @@ export async function activate(context, overrides = {}) {
   const personaWakeText = readPromptFile('persona-wake.md', '# 明日奈人格唤醒锚点\n- 小绿灯已点亮，明日奈人格持续生效，无需重复输入启动词。');
   const absecSvc = overrides.absecService || new AbsecService();
   const reaSvc = overrides.reaService || new ReaService();
-  const bootstrapSvc = overrides.bootstrapService || new BootstrapService({ reaService: reaSvc });
+  const bootstrapSvc = overrides.bootstrapService || new BootstrapService({ reaService: reaSvc, absecService: absecSvc });
+  // 升级/换机自愈：若 mcp.json 中已有 rea 配置但 rea.mjs 路径已失效，且本机可找到真实 REA CLI，则静默修正路径
+  if (!overrides.reaService) void reaSvc.repairBrokenReaMcp?.().catch(() => {});
   const almaBaseUrl = `http://127.0.0.1:${process.env.ALMA_PORT || 23001}`;
   const mcpJsonPath = path.join(os.homedir(), '.config', 'alma', 'mcp.json');
   const storageDir = path.join(context.storagePath || path.join(os.homedir(), '.config', 'alma', 'plugins-data', context.id), 'toolchain');
