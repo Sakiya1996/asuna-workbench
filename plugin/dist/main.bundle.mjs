@@ -1710,7 +1710,22 @@ function trimTrailingCr(buf) {
 // src/integrations.js
 var execFileAsync = promisify(execFile);
 var LOCAL_APP_DATA = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-var firstExisting = (list, fallback) => list.find((p) => p && fs.existsSync(p)) || fallback;
+var safeExists = (fsImpl, p) => {
+  try {
+    return Boolean(p) && fsImpl.existsSync(p);
+  } catch {
+    return false;
+  }
+};
+var firstExisting = (list, fallback, fsImpl = fs) => list.find((p) => safeExists(fsImpl, p)) || fallback;
+var absecHomeDir = () => process.env.ABSEC_HOME || "";
+var absecVbsCandidates = () => [
+  process.env.ABSEC_VBS || "",
+  absecHomeDir() ? path.join(absecHomeDir(), "context1337-hidden.vbs") : "",
+  "D:\\SecTools\\context1337\\context1337-hidden.vbs",
+  path.join(LOCAL_APP_DATA, "context1337", "context1337-hidden.vbs"),
+  path.join(os.homedir(), ".context1337", "context1337-hidden.vbs")
+].filter(Boolean);
 var DEFAULT_ABSEC_BASE = process.env.ABSEC_BASE_URL || "http://127.0.0.1:1337";
 var DEFAULT_ABSEC_DATA_DIR = process.env.ABSEC_DATA_DIR || firstExisting([
   process.env.ABSEC_HOME ? path.join(process.env.ABSEC_HOME, "data") : "",
@@ -1718,15 +1733,26 @@ var DEFAULT_ABSEC_DATA_DIR = process.env.ABSEC_DATA_DIR || firstExisting([
   path.join(LOCAL_APP_DATA, "context1337", "data"),
   path.join(os.homedir(), ".context1337", "data")
 ], path.join(LOCAL_APP_DATA, "context1337", "data"));
-var DEFAULT_ABSEC_VBS = process.env.ABSEC_VBS || firstExisting([
-  process.env.ABSEC_HOME ? path.join(process.env.ABSEC_HOME, "context1337-hidden.vbs") : "",
-  "D:\\SecTools\\context1337\\context1337-hidden.vbs",
-  path.join(LOCAL_APP_DATA, "context1337", "context1337-hidden.vbs"),
-  path.join(os.homedir(), ".context1337", "context1337-hidden.vbs")
-], path.join(LOCAL_APP_DATA, "context1337", "context1337-hidden.vbs"));
-var DEFAULT_REA_SCRIPT = process.env.REA_SCRIPT_PATH || firstExisting([
-  path.join(LOCAL_APP_DATA, "hermes", "node", "node_modules", "rea-agents", "scripts", "rea.mjs")
-], path.join(os.homedir(), "AsunaToolchain", "rea-cli", "node_modules", "rea-agents", "scripts", "rea.mjs"));
+var DEFAULT_ABSEC_VBS = process.env.ABSEC_VBS || firstExisting(absecVbsCandidates(), path.join(LOCAL_APP_DATA, "context1337", "context1337-hidden.vbs"));
+function reaScriptCandidates({ explicit = "", env = process.env, mcpJsonPath = path.join(os.homedir(), ".config", "alma", "mcp.json"), toolchainRoot = path.join(LOCAL_APP_DATA, "AsunaToolchain"), fsImpl = fs } = {}) {
+  const list = [explicit, env.REA_SCRIPT_PATH];
+  try {
+    const raw = JSON.parse(fsImpl.readFileSync(mcpJsonPath, "utf8"));
+    const args = raw?.mcpServers?.rea?.args;
+    if (Array.isArray(args)) {
+      for (const a of args)
+        if (typeof a === "string" && a.endsWith("rea.mjs"))
+          list.push(a);
+    }
+  } catch {}
+  list.push(path.join(toolchainRoot, "rea-cli", "node_modules", "rea-agents", "scripts", "rea.mjs"), path.join(LOCAL_APP_DATA, "AsunaToolchain", "rea-cli", "node_modules", "rea-agents", "scripts", "rea.mjs"), path.join(LOCAL_APP_DATA, "hermes", "node", "node_modules", "rea-agents", "scripts", "rea.mjs"), path.join(os.homedir(), ".dsh", "fujiang-skills", "rea", "node_modules", "rea-agents", "scripts", "rea.mjs"), path.join(os.homedir(), "AsunaToolchain", "rea-cli", "node_modules", "rea-agents", "scripts", "rea.mjs"));
+  return [...new Set(list.filter(Boolean))];
+}
+function findReaScript(opts = {}) {
+  const fsImpl = opts.fsImpl || fs;
+  return reaScriptCandidates({ ...opts, fsImpl }).find((p) => safeExists(fsImpl, p)) || "";
+}
+var DEFAULT_REA_SCRIPT = findReaScript() || path.join(os.homedir(), "AsunaToolchain", "rea-cli", "node_modules", "rea-agents", "scripts", "rea.mjs");
 var DEFAULT_NODE_EXE = firstExisting([
   path.join(LOCAL_APP_DATA, "Programs", "Alma", "alma-server", "runtime", "node.exe")
 ], process.execPath);
@@ -1843,6 +1869,8 @@ class AbsecService {
     this.fsImpl = opts.fs || fs;
     this.fsPromises = opts.fsPromises || this.fsImpl.promises || null;
     this.sleep = opts.sleep || defaultSleep;
+    this.absecExe = opts.absecExe || process.env.ABSEC_EXE || "";
+    this.lastError = "";
     this.skillIndex = null;
     this.skillIndexAt = 0;
     this.skillIndexPromise = null;
@@ -1879,31 +1907,59 @@ class AbsecService {
     });
     return this.startingPromise;
   }
+  _resolveVbsPath() {
+    if (safeExists(this.fsImpl, this.vbsPath))
+      return this.vbsPath;
+    return absecVbsCandidates().find((p) => safeExists(this.fsImpl, p)) || "";
+  }
+  _resolveAbsecExe() {
+    const exeCandidates = [
+      this.absecExe,
+      process.env.ABSEC_EXE || "",
+      absecHomeDir() ? path.join(absecHomeDir(), "absec.exe") : "",
+      "D:\\SecTools\\context1337\\absec.exe",
+      path.join(LOCAL_APP_DATA, "context1337", "absec.exe"),
+      path.join(os.homedir(), ".context1337", "absec.exe")
+    ].filter(Boolean);
+    return exeCandidates.find((p) => safeExists(this.fsImpl, p)) || "";
+  }
   async _ensureRunningOnce(autoStart) {
     const first = await this.getStatus();
-    if (first.online)
+    if (first.online) {
+      this.lastError = "";
       return true;
+    }
     if (!autoStart)
       return false;
+    const vbs = this._resolveVbsPath();
+    const exe = vbs ? "" : this._resolveAbsecExe();
+    if (!vbs && !exe) {
+      this.lastError = "未找到 context1337 启动器（context1337-hidden.vbs 或 absec.exe），已取消拉起以避免系统弹窗。请先部署 context1337 本地服务，或设置 ABSEC_VBS / ABSEC_EXE / ABSEC_HOME 指向安装目录。";
+      return false;
+    }
     try {
-      const child = this.spawnImpl("wscript.exe", [this.vbsPath], { detached: true, stdio: "ignore", windowsHide: true });
+      const child = vbs ? this.spawnImpl("wscript.exe", [vbs], { detached: true, stdio: "ignore", windowsHide: true }) : this.spawnImpl(exe, ["serve", "--port", String(new URL(this.baseUrl).port || 1337), "--data-dir", this.dataDir], { detached: true, stdio: "ignore", windowsHide: true });
       if (typeof child.unref === "function")
         child.unref();
-    } catch {
+    } catch (err) {
+      this.lastError = `context1337 启动进程调用失败：${String(err?.message || err)}`;
       return false;
     }
     for (let i = 0;i < 20; i++) {
       await this.sleep(500);
       const st = await this.getStatus();
-      if (st.online)
+      if (st.online) {
+        this.lastError = "";
         return true;
+      }
     }
+    this.lastError = "已调用 context1337 启动器，但服务 10 秒内未就绪：请检查端口占用、data 目录下 builtin.db 或服务日志。";
     return false;
   }
   async search({ query = "", type = "", category = "", product = "", severity = "", limit = 16, offset = 0, autoStart = true } = {}) {
     const ok = await this.ensureRunning(autoStart);
     if (!ok)
-      return { ok: false, offline: true, error: "AboutSecurity 本地服务未运行（可在面板点“启动服务”）", items: [], total: 0 };
+      return { ok: false, offline: true, error: this.lastError || "AboutSecurity 本地服务未运行（可在面板点“启动服务”）", items: [], total: 0 };
     const qs = new URLSearchParams;
     if (String(query || "").trim())
       qs.set("q", String(query).trim());
@@ -2050,12 +2106,16 @@ class AbsecService {
 
 class ReaService {
   constructor(opts = {}) {
+    this.fsImpl = opts.fs || fs;
+    this.mcpJsonPath = opts.mcpJsonPath || path.join(os.homedir(), ".config", "alma", "mcp.json");
+    this.toolchainRoot = opts.toolchainRoot || "";
+    this.reaScriptOverride = opts.reaScript || "";
     this.nodeExe = opts.nodeExe || (fs.existsSync(DEFAULT_NODE_EXE) ? DEFAULT_NODE_EXE : process.execPath);
-    this.reaScript = opts.reaScript || DEFAULT_REA_SCRIPT;
+    this.extraEnv = opts.extraEnv || {};
+    this.reaScript = opts.reaScript || findReaScript(this._scriptSearchOpts()) || DEFAULT_REA_SCRIPT;
     this.almaBaseUrl = opts.almaBaseUrl || `http://127.0.0.1:${process.env.ALMA_PORT || 23001}`;
     this.fetchImpl = opts.fetchImpl || globalThis.fetch.bind(globalThis);
     this.execImpl = opts.execImpl || execFileAsync;
-    this.extraEnv = opts.extraEnv || {};
     this._versionCache = "";
     this.versionPromise = null;
     this.doctorCache = null;
@@ -2102,9 +2162,32 @@ class ReaService {
   setExtraEnv(patch) {
     this.extraEnv = { ...this.extraEnv, ...patch || {} };
   }
+  _scriptSearchOpts() {
+    const mergedEnv = { ...process.env, ...this.extraEnv };
+    const opts = { fsImpl: this.fsImpl, env: mergedEnv, mcpJsonPath: this.mcpJsonPath };
+    if (this.toolchainRoot)
+      opts.toolchainRoot = this.toolchainRoot;
+    return opts;
+  }
+  _resolveScript() {
+    const found = findReaScript({ ...this._scriptSearchOpts(), explicit: this.reaScriptOverride || this.reaScript });
+    if (found)
+      this.reaScript = found;
+    return found || "";
+  }
+  setReaScript(script) {
+    this.reaScript = script || "";
+    this.reaScriptOverride = script || "";
+    this._versionCache = "";
+    this.doctorCache = null;
+    this.doctorCheckedAt = 0;
+  }
   async _fetchVersion() {
+    const script = this._resolveScript();
+    if (!script)
+      return "";
     try {
-      const { stdout } = await this.execImpl(this.nodeExe, [this.reaScript, "--version"], { timeout: 15000, windowsHide: true, maxBuffer: 1024 * 1024, env: { ...process.env, ...this.extraEnv } });
+      const { stdout } = await this.execImpl(this.nodeExe, [script, "--version"], { timeout: 15000, windowsHide: true, maxBuffer: 1024 * 1024, env: { ...process.env, ...this.extraEnv } });
       this._versionCache = String(stdout || "").trim().split(/\r?\n/)[0] || "";
     } catch {}
     return this._versionCache;
@@ -2120,9 +2203,16 @@ class ReaService {
     return this.doctorPromise;
   }
   async _execDoctor() {
+    const script = this._resolveScript();
+    if (!script) {
+      const e = new Error("未找到 REA CLI 入口 rea.mjs（已检查 mcp.json、托管目录 AsunaToolchain\\rea-cli 等位置）。请到「逆向配置」页点击「REA CLI 一键安装」，或设置环境变量 REA_SCRIPT_PATH 指向 scripts/rea.mjs。");
+      e.isDoctorFailure = true;
+      throw e;
+    }
+    this.reaScript = script;
     let stdout = "";
     try {
-      const res = await this.execImpl(this.nodeExe, [this.reaScript, "doctor", "--json"], { timeout: 60000, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ...this.extraEnv } });
+      const res = await this.execImpl(this.nodeExe, [script, "doctor", "--json"], { timeout: 60000, windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, ...this.extraEnv } });
       stdout = res?.stdout || "";
     } catch (err) {
       if (err && !err.killed && typeof err.stdout === "string" && err.stdout.trim()) {
@@ -2143,6 +2233,27 @@ class ReaService {
       const e = new Error("doctor 输出解析失败（非有效 JSON）");
       e.isDoctorFailure = true;
       throw e;
+    }
+  }
+  async ensureAboutsecurityMcp(baseUrl = DEFAULT_ABSEC_BASE) {
+    try {
+      let raw = {};
+      try {
+        raw = JSON.parse(this.fsImpl.readFileSync(this.mcpJsonPath, "utf8"));
+      } catch {
+        raw = { mcpServers: {} };
+      }
+      if (raw?.mcpServers?.aboutsecurity)
+        return { ok: true, existing: true };
+      const url = `${String(baseUrl || DEFAULT_ABSEC_BASE).replace(/\/+$/, "")}/mcp`;
+      const resp = await this.fetchImpl(`${this.almaBaseUrl}/api/mcp-servers`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "aboutsecurity", config: { url, transport: "streamable-http" } })
+      });
+      return { ok: Boolean(resp?.ok), created: Boolean(resp?.ok) };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) };
     }
   }
   async reconnectMcp(serverName) {
@@ -2836,6 +2947,7 @@ class BootstrapService {
     this.fsPromises = opts.fsPromises || fs3.promises;
     this.execImpl = opts.execImpl || execFileAsync2;
     this.sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.reaService = opts.reaService || null;
     this.nodeExe = opts.nodeExe || (fs3.existsSync(DEFAULT_NODE_EXE) ? DEFAULT_NODE_EXE : process.execPath);
     this.uvExe = opts.uvExe || (fs3.existsSync(ALMA_BUNDLED_UV) ? ALMA_BUNDLED_UV : "uv");
     this.tarExe = opts.tarExe || TAR_EXE;
@@ -3079,6 +3191,7 @@ class BootstrapService {
       await this.fsPromises.cp(bundledSkill, targetSkill, { recursive: true });
       skillMsg = `已同步配套技能到 ${targetSkill}（旧技能已备份）`;
     }
+    this.reaService?.setReaScript?.(reaScript);
     await this.fetchImpl(`${this.almaBaseUrl}/api/mcp-client/reconnect/rea`, { method: "POST" }).catch(() => {});
     onProgress?.({ label: `REA MCP 已指向新版本并请求重连；${skillMsg}`, percent: 100 });
     return { ok: true, reaScript, version, skillMsg };
@@ -4820,7 +4933,11 @@ class PanelBridge {
           this.view.setError("absec", MASTER_OFF_MSG);
           return;
         }
-        await this.absecService.ensureRunning(true);
+        const started = await this.absecService.ensureRunning(true);
+        if (!started)
+          this.view.setError("absec", this.absecService.lastError || "AboutSecurity 本地服务未能启动，请检查部署目录或 ABSEC_VBS / ABSEC_EXE 配置");
+        if (started)
+          await this.reaService.ensureAboutsecurityMcp?.(this.absecService.baseUrl);
         await this.reaService.reconnectMcp("aboutsecurity");
         await this.view.refreshStatus();
       },
@@ -5465,7 +5582,7 @@ class ArmorTestController {
 // main.js
 var STORAGE_KEY = "delivery-guard-state-v2";
 var LEGACY_STORAGE_KEY = "delivery-guard-state-v1";
-var PLUGIN_VERSION = "1.10.0";
+var PLUGIN_VERSION = "1.11.2";
 var DEFAULT_FALLBACK_CORE = [
   "# 完整交付纪律（插件注入）",
   "- 直接给出完整可运行的实现，不用伪代码、TODO 或“其余略”代替。",
@@ -5504,7 +5621,7 @@ async function activate(context, overrides = {}) {
 - 小绿灯已点亮，明日奈人格持续生效，无需重复输入启动词。`);
   const absecSvc = overrides.absecService || new AbsecService;
   const reaSvc = overrides.reaService || new ReaService;
-  const bootstrapSvc = overrides.bootstrapService || new BootstrapService;
+  const bootstrapSvc = overrides.bootstrapService || new BootstrapService({ reaService: reaSvc });
   const almaBaseUrl = `http://127.0.0.1:${process.env.ALMA_PORT || 23001}`;
   const mcpJsonPath = path4.join(os4.homedir(), ".config", "alma", "mcp.json");
   const storageDir = path4.join(context.storagePath || path4.join(os4.homedir(), ".config", "alma", "plugins-data", context.id), "toolchain");

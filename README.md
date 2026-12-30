@@ -38,8 +38,8 @@
 ## 四、外部服务依赖说明（诚实说明）
 
 - **必装前提**：Alma（自带 Node 24 运行时与内置 uv，脚本会自动调用，无需单独装 Node/Python）。
-- **REA 逆向引擎**：白板机可直接在面板「逆向配置」页点「REA CLI 一键安装」（走 npmmirror 加速并自动注册 Alma MCP、同步对应版本技能）；Ghidra、JDK、JADX Bridge、ADB、Frida 均可在同页一键安装。
-- **AboutSecurity 知识库（可选增强）**：面板搜索与自动查库依赖本机的 **context1337** 本地服务（默认 `127.0.0.1:1337`）。若目标机器未部署该服务，知识库功能会明确提示离线而不会报错崩溃；逆向工具补全与守卫功能不受影响。如已部署在非默认目录，可通过环境变量 `ABSEC_HOME` / `ABSEC_DATA_DIR` / `ABSEC_VBS` 指定位置。关于 MCP 全局的 `aboutsecurity` / `rea` 条目，若由外部工具预先配置，小绿灯联动恢复时也会沿用同一配置结构。
+- **REA 逆向引擎**（上游 [`morluto/rea`](https://github.com/morluto/rea)，npm 包 `rea-agents`）：白板机可直接在面板「逆向配置」页点「REA CLI 一键安装」（走 npmmirror 加速并自动注册 Alma MCP、同步对应版本技能，安装完成后无需重载插件即可直接跑通 doctor）；Ghidra、JDK、JADX Bridge、ADB、Frida 均可在同页一键安装。插件按以下优先级动态解析 `rea.mjs`（每次都校验文件真实存在，不会把失效路径传给 node）：显式配置 / `REA_SCRIPT_PATH` → `mcp.json` 中真实存在的 `mcpServers.rea.args` → 托管工具链目录 `%LOCALAPPDATA%\AsunaToolchain\rea-cli`（与一键安装目录一致）→ Hermes / DSH 等常见安装目录。若全部找不到，doctor 会直接给出可操作的安装提示，而不是报 `Cannot find module`。
+- **AboutSecurity 知识库（可选增强）**：面板搜索与自动查库依赖本机的 **context1337** 本地服务（上游 [`wgpsec/context1337`](https://github.com/wgpsec/context1337)，数据源 [`wgpsec/AboutSecurity`](https://github.com/wgpsec/AboutSecurity)，默认 `127.0.0.1:1337`）。若目标机器未部署该服务，点击「启动本地服务」不会调用不存在的 VBS 触发 Windows Script Host 弹窗，而会在面板明确显示未检测到启动器及配置指引；若找到 `absec.exe` 但没有 VBS，也会直接用 `serve --port ... --data-dir ...` 隐藏拉起。首次启动成功后还会自动检查并补齐 Alma 的 `aboutsecurity` MCP 注册（`http://127.0.0.1:1337/mcp`）。如已部署在非默认目录，可通过环境变量 `ABSEC_HOME` / `ABSEC_DATA_DIR` / `ABSEC_VBS` / `ABSEC_EXE` 指定位置。关于 MCP 全局的 `aboutsecurity` / `rea` 条目，若由外部工具预先配置，小绿灯联动恢复时也会沿用同一配置结构。
 - **IDA Provider（可选）**：需本机已安装 IDA Pro / IDA Free 9.0+，在面板一键安装插件桥后在 IDA 内按 `Ctrl+Alt+M` 启动桥服务。
 
 ## 五、开发与打包（给贡献者）

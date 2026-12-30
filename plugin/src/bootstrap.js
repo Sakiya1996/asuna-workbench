@@ -75,6 +75,7 @@ export class BootstrapService {
     this.fsPromises = opts.fsPromises || fs.promises;
     this.execImpl = opts.execImpl || execFileAsync;
     this.sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.reaService = opts.reaService || null;
     this.nodeExe = opts.nodeExe || (fs.existsSync(DEFAULT_NODE_EXE) ? DEFAULT_NODE_EXE : process.execPath);
     this.uvExe = opts.uvExe || (fs.existsSync(ALMA_BUNDLED_UV) ? ALMA_BUNDLED_UV : 'uv');
     this.tarExe = opts.tarExe || TAR_EXE;
@@ -304,6 +305,7 @@ export class BootstrapService {
       skillMsg = `已同步配套技能到 ${targetSkill}（旧技能已备份）`;
     }
 
+    this.reaService?.setReaScript?.(reaScript);
     await this.fetchImpl(`${this.almaBaseUrl}/api/mcp-client/reconnect/rea`, { method: 'POST' }).catch(() => {});
     onProgress?.({ label: `REA MCP 已指向新版本并请求重连；${skillMsg}`, percent: 100 });
     return { ok: true, reaScript, version, skillMsg };

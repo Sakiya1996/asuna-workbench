@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { AbsecService, ReaService, safeJoinInside, sliceLines, extractFrontmatterName, summarizeReaDoctor } from '../plugin/src/integrations.js';
+import { AbsecService, ReaService, findReaScript, safeJoinInside, sliceLines, extractFrontmatterName, summarizeReaDoctor } from '../plugin/src/integrations.js';
 import { activate } from '../plugin/main.js';
 
 function jsonResponse(data, ok = true, status = 200) {
@@ -126,11 +126,107 @@ test('AbsecService auto-starts offline service via VBS launcher', async () => {
     online = true; // launcher starts service
     return { unref() {} };
   };
-  const svc = new AbsecService({ baseUrl: 'http://fake', fetchImpl: fakeFetch, spawnImpl, sleep: async () => {} });
+  const vbsPath = path.resolve('fake-absec', 'context1337-hidden.vbs');
+  const svc = new AbsecService({ baseUrl: 'http://fake', vbsPath, fs: makeFakeFs({ [vbsPath]: "' launcher" }), fetchImpl: fakeFetch, spawnImpl, sleep: async () => {} });
   const ok = await svc.ensureRunning(true);
   assert.equal(ok, true);
   assert.equal(spawnedArgs.cmd, 'wscript.exe');
   assert.equal(spawnedArgs.detached, true);
+});
+
+test('AbsecService never spawns wscript on a missing VBS and falls back to absec.exe when present', async () => {
+  const fakeFetch = async () => { throw new Error('ECONNREFUSED'); };
+  const missingDir = path.resolve('nonexistent-absec-home');
+  let spawnCount = 0;
+  const svcMissing = new AbsecService({
+    baseUrl: 'http://fake', vbsPath: path.join(missingDir, 'context1337-hidden.vbs'), dataDir: path.join(missingDir, 'data'),
+    absecExe: path.join(missingDir, 'absec.exe'), fs: makeFakeFs({}), fetchImpl: fakeFetch, sleep: async () => {},
+    spawnImpl: () => { spawnCount += 1; return { unref() {} }; },
+  });
+  assert.equal(await svcMissing.ensureRunning(true), false);
+  assert.equal(spawnCount, 0, 'must not launch wscript when launcher file does not exist');
+  assert.match(svcMissing.lastError, /未找到 context1337 启动器/);
+  const s = await svcMissing.search({ query: 'JWT', autoStart: true });
+  assert.match(s.error, /ABSEC_VBS/);
+
+  const exePath = path.resolve('real-absec-home', 'absec.exe');
+  const fakeFetchOnline = async (url) => {
+    if (String(url).endsWith('/api/health') && spawnCount > 0) return jsonResponse({ status: 'ok', skills: 3 });
+    throw new Error('ECONNREFUSED');
+  };
+  let spawned = null;
+  const svcExe = new AbsecService({
+    baseUrl: 'http://fake', vbsPath: path.join(missingDir, 'context1337-hidden.vbs'), dataDir: path.join(missingDir, 'data'),
+    absecExe: exePath, fs: makeFakeFs({ [exePath]: 'MZ' }), fetchImpl: fakeFetchOnline, sleep: async () => {},
+    spawnImpl: (cmd, args, opts) => { spawnCount += 1; spawned = { cmd, args, detached: opts.detached }; return { unref() {} }; },
+  });
+  assert.equal(await svcExe.ensureRunning(true), true);
+  assert.equal(spawned.cmd, exePath);
+  assert.deepEqual(spawned.args, ['serve', '--port', '1337', '--data-dir', path.join(missingDir, 'data')]);
+  assert.equal(spawned.detached, true);
+});
+
+test('ReaService.runDoctor fails fast without invoking node when rea.mjs is missing', async () => {
+  const missing = path.resolve('missing-toolchain', 'rea.mjs');
+  let execCalls = 0;
+  const svc = new ReaService({
+    reaScript: missing, mcpJsonPath: path.resolve('missing-mcp.json'), toolchainRoot: path.resolve('missing-root'),
+    fs: makeFakeFs({}), env: {},
+    execImpl: async () => { execCalls += 1; return { stdout: '{}' }; },
+  });
+  await assert.rejects(() => svc.runDoctor(true), (err) => {
+    assert.match(err.message, /未找到 REA CLI 入口 rea\.mjs/);
+    assert.ok(!err.message.includes('Cannot find module'));
+    return true;
+  });
+  assert.equal(execCalls, 0, 'node must never be spawned for a nonexistent rea.mjs');
+  assert.equal(await svc.getCliVersion(true), '');
+});
+
+test('findReaScript skips stale mcp.json path, resolves managed toolchain, and ReaService re-resolves dynamically', async () => {
+  const toolchainRoot = path.resolve('fake-local-appdata', 'AsunaToolchain');
+  const managedScript = path.join(toolchainRoot, 'rea-cli', 'node_modules', 'rea-agents', 'scripts', 'rea.mjs');
+  const mcpScript = path.resolve('custom-rea', 'scripts', 'rea.mjs');
+  const mcpJsonPath = path.resolve('fake-mcp', 'mcp.json');
+
+  const staleFs = makeFakeFs({
+    [mcpJsonPath]: JSON.stringify({ mcpServers: { rea: { args: [path.resolve('gone', 'rea.mjs'), 'mcp'] } } }),
+    [managedScript]: 'console.log(1)',
+  });
+  assert.equal(findReaScript({ fsImpl: staleFs, mcpJsonPath, toolchainRoot, env: {} }), managedScript);
+
+  const mcpFs = makeFakeFs({
+    [mcpJsonPath]: JSON.stringify({ mcpServers: { rea: { args: [mcpScript, 'mcp'] } } }),
+    [mcpScript]: 'console.log(1)', [managedScript]: 'console.log(1)',
+  });
+  assert.equal(findReaScript({ fsImpl: mcpFs, mcpJsonPath, toolchainRoot, env: {} }), mcpScript);
+
+  // 插件启动时 mcp.json 指向不存在路径 -> 初始找不到；随后文件安装到位后无需重载插件即可 doctor 成功
+  const mutableFs = makeFakeFs({});
+  mutableFs.readFileSync = (p) => { throw new Error('ENOENT ' + p); };
+  const execImpl = async () => ({ stdout: JSON.stringify({ checks: [{ name: 'node', ok: true, detail: '24.24.0' }], identity: { cli_package_version: '7.1.0' } }) });
+  const svc = new ReaService({ reaScript: managedScript, fs: mutableFs, mcpJsonPath, toolchainRoot, execImpl });
+  await assert.rejects(() => svc.runDoctor(true), /未找到 REA CLI/);
+  mutableFs.existsSync = (p) => path.resolve(p) === path.resolve(managedScript);
+  const d = await svc.runDoctor(true);
+  assert.equal(d.cliVersion, '7.1.0');
+  assert.equal(svc.reaScript, managedScript);
+});
+
+test('ReaService.ensureAboutsecurityMcp registers aboutsecurity only when missing from mcp.json', async () => {
+  const mcpJsonPath = path.resolve('fake-mcp', 'mcp.json');
+  const posts = [];
+  const fetchImpl = async (url, init) => { posts.push({ url: String(url), body: JSON.parse(init.body) }); return jsonResponse({ ok: true }); };
+  const svcMissing = new ReaService({ fs: makeFakeFs({ [mcpJsonPath]: JSON.stringify({ mcpServers: {} }) }), mcpJsonPath, fetchImpl });
+  const r = await svcMissing.ensureAboutsecurityMcp('http://127.0.0.1:1337/');
+  assert.equal(r.created, true);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].body.name, 'aboutsecurity');
+  assert.deepEqual(posts[0].body.config, { url: 'http://127.0.0.1:1337/mcp', transport: 'streamable-http' });
+
+  const svcExisting = new ReaService({ fs: makeFakeFs({ [mcpJsonPath]: JSON.stringify({ mcpServers: { aboutsecurity: { url: 'http://x' } } }) }), mcpJsonPath, fetchImpl });
+  assert.equal((await svcExisting.ensureAboutsecurityMcp('http://127.0.0.1:1337')).existing, true);
+  assert.equal(posts.length, 1);
 });
 
 test('ReaService.runDoctor parses valid JSON stdout even when exit code is 1', async () => {
@@ -143,7 +239,8 @@ test('ReaService.runDoctor parses valid JSON stdout even when exit code is 1', a
     checks: [{ name: 'node', ok: true, detail: '24.24.0' }],
   };
   const execImpl = async () => { const e = new Error('Command failed'); e.code = 1; e.stdout = JSON.stringify(payload); throw e; };
-  const svc = new ReaService({ execImpl });
+  const reaScript = path.resolve('fake-rea', 'scripts', 'rea.mjs');
+  const svc = new ReaService({ reaScript, fs: makeFakeFs({ [reaScript]: '' }), mcpJsonPath: path.resolve('no-mcp.json'), execImpl });
   const d = await svc.runDoctor(true);
   assert.equal(d.ghidra.ok, true);
   assert.equal(d.ghidra.version, '12.1.4');

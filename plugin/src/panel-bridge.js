@@ -336,7 +336,9 @@ export class PanelBridge {
       absecCloseDetail: () => this.view.closeDetail(),
       absecStart: async () => {
         if (!s.enabled) { this.view.setError('absec', MASTER_OFF_MSG); return; }
-        await this.absecService.ensureRunning(true);
+        const started = await this.absecService.ensureRunning(true);
+        if (!started) this.view.setError('absec', this.absecService.lastError || 'AboutSecurity 本地服务未能启动，请检查部署目录或 ABSEC_VBS / ABSEC_EXE 配置');
+        if (started) await this.reaService.ensureAboutsecurityMcp?.(this.absecService.baseUrl);
         await this.reaService.reconnectMcp('aboutsecurity');
         await this.view.refreshStatus();
       },
