@@ -1,0 +1,560 @@
+// 白板机逆向/安全工具链补全与环境绑定中心。
+// 覆盖：REA CLI+技能对齐、完整 JDK、Ghidra、JADX Bridge 0.7.1、ADB platform-tools、Frida(Python venv)。
+// 所有写 REA 环境变量操作都走官方 PUT /api/mcp-servers/rea 合并 env 后重连 MCP，不破坏原有 env。
+
+import path from 'node:path';
+import os from 'node:os';
+import fs from 'node:fs';
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { downloadWithFallback } from './download.js';
+import { mergeReaEnv } from './tool-installer.js';
+import { DEFAULT_NODE_EXE, DEFAULT_REA_SCRIPT } from './integrations.js';
+
+const execFileAsync = promisify(execFile);
+
+// REA 6.5.0 源码 dist/android/JadxRelease.js 中审计固定的官方 JAR 与 SHA-256
+export const JADX_OFFICIAL = Object.freeze({
+  version: '0.7.1',
+  sha256: '6e5eacf500b64292bfb73c49797c1958f6ee44646e43e868039ae7feb573ff75',
+  repo: '1013503897/jadx-headless-mcp',
+  tag: 'v0.7.1',
+  name: 'jadx-headless-mcp-0.7.1-all.jar',
+  browserUrl: 'https://github.com/1013503897/jadx-headless-mcp/releases/download/v0.7.1/jadx-headless-mcp-0.7.1-all.jar',
+});
+
+export const GOOGLE_PLATFORM_TOOLS_URL = 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip';
+export const TAR_EXE = 'C:\\Windows\\System32\\tar.exe';
+const ALMA_LOCAL = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+export const ALMA_BUNDLED_UV = path.join(ALMA_LOCAL, 'Programs', 'Alma', 'alma-server', 'resources', 'uv', 'uv.exe');
+
+export const DEFAULT_TOOLCHAIN_ROOT = process.env.LOCALAPPDATA
+  ? path.join(process.env.LOCALAPPDATA, 'AsunaToolchain')
+  : path.join(os.homedir(), '.asuna-toolchain');
+
+async function existsAsync(fsPromises, p) {
+  try { await fsPromises.stat(p); return true; } catch { return false; }
+}
+
+async function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    const s = fs.createReadStream(filePath);
+    s.on('error', reject);
+    s.on('data', (d) => h.update(d));
+    s.on('end', () => resolve(h.digest('hex')));
+  });
+}
+
+// 在给定目录及其有限深度内寻找满足条件的目标目录/文件
+async function findDirMatching(fsPromises, rootDir, predicate, maxDepth = 3) {
+  async function walk(dir, depth) {
+    if (await predicate(dir)) return dir;
+    if (depth >= maxDepth) return null;
+    let entries = [];
+    try { entries = await fsPromises.readdir(dir, { withFileTypes: true }); } catch { return null; }
+    for (const e of entries) {
+      if (!e.isDirectory()) continue;
+      if (e.name.startsWith('.') || e.name === 'node_modules') continue;
+      const found = await walk(path.join(dir, e.name), depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!(await existsAsync(fsPromises, rootDir))) return null;
+  return walk(rootDir, 0);
+}
+
+export class BootstrapService {
+  constructor(opts = {}) {
+    this.root = opts.root || DEFAULT_TOOLCHAIN_ROOT;
+    this.mcpJsonPath = opts.mcpJsonPath || path.join(os.homedir(), '.config', 'alma', 'mcp.json');
+    this.almaBaseUrl = opts.almaBaseUrl || `http://127.0.0.1:${process.env.ALMA_PORT || 23001}`;
+    this.fetchImpl = opts.fetchImpl || globalThis.fetch.bind(globalThis);
+    this.fsPromises = opts.fsPromises || fs.promises;
+    this.execImpl = opts.execImpl || execFileAsync;
+    this.sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.nodeExe = opts.nodeExe || (fs.existsSync(DEFAULT_NODE_EXE) ? DEFAULT_NODE_EXE : process.execPath);
+    this.uvExe = opts.uvExe || (fs.existsSync(ALMA_BUNDLED_UV) ? ALMA_BUNDLED_UV : 'uv');
+    this.tarExe = opts.tarExe || TAR_EXE;
+  }
+
+  readMcpJson() {
+    try { return JSON.parse(fs.readFileSync(this.mcpJsonPath, 'utf8')); } catch { return { mcpServers: {} }; }
+  }
+
+  // 官方接口更新 REA MCP 环境变量并触发后台刷新 + 主动重连等待上线
+  async updateReaEnv(patch, { reconnect = true } = {}) {
+    const raw = this.readMcpJson();
+    const existing = raw?.mcpServers?.rea || {};
+    const env = mergeReaEnv(existing.env, patch || {});
+    for (const k of Object.keys(env)) if (env[k] === null || env[k] === undefined) delete env[k];
+
+    const command = existing.command || this.nodeExe;
+    let args = existing.args;
+    if (!Array.isArray(args) || args.length === 0) args = [path.join(this.root, 'rea-cli', 'node_modules', 'rea-agents', 'scripts', 'rea.mjs'), 'mcp'];
+
+    const resp = await this.fetchImpl(`${this.almaBaseUrl}/api/mcp-servers/rea`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'rea', config: { command, args, env } }),
+    });
+    if (!resp.ok) throw new Error(`更新 REA MCP 环境变量失败：HTTP ${resp.status}`);
+
+    if (reconnect) {
+      await this.fetchImpl(`${this.almaBaseUrl}/api/mcp-client/reconnect/rea`, { method: 'POST' }).catch(() => {});
+      for (let i = 0; i < 15; i++) {
+        await this.sleep(800);
+        try {
+          const r = await this.fetchImpl(`${this.almaBaseUrl}/api/mcp-client/status`, { signal: AbortSignal.timeout(3000) });
+          if (r.ok) {
+            const d = await r.json();
+            const srv = (d.servers || []).find((s) => s.name === 'rea');
+            if (srv?.initialized) break;
+          }
+        } catch { /* keep polling */ }
+      }
+    }
+    return env;
+  }
+
+  async exec(cmd, args, timeoutMs = 30000, extraEnv = {}) {
+    try {
+      const r = await this.execImpl(cmd, args, {
+        timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024,
+        env: { ...process.env, ...extraEnv },
+      });
+      return { ok: true, stdout: String(r?.stdout || ''), stderr: String(r?.stderr || '') };
+    } catch (err) {
+      return { ok: false, stdout: String(err?.stdout || ''), stderr: String(err?.stderr || err?.message || err), code: err?.code };
+    }
+  }
+
+  async extractArchive(archivePath, destDir, onProgress) {
+    await this.fsPromises.mkdir(destDir, { recursive: true });
+    onProgress?.({ phase: 'extracting', label: `正在用系统 tar 解压到 ${destDir}…` });
+    const r = await this.exec(this.tarExe, ['-xf', archivePath, '-C', destDir], 600000);
+    if (!r.ok) throw new Error(`tar 解压失败：${(r.stderr || r.stdout || '').slice(0, 300)}`);
+  }
+
+  // 全面检测白板机当前工具就绪情况（真实查文件系统与 mcp.json env）
+  async detectTools() {
+    const mcpEnv = this.readMcpJson()?.mcpServers?.rea?.env || {};
+    const out = {};
+
+    // 1. Node（Alma 自带，白板机天然具备）
+    const nodeVer = await this.exec(this.nodeExe, ['-v'], 8000);
+    out.node = { ready: nodeVer.ok, detail: nodeVer.ok ? `${nodeVer.stdout.trim()}（Alma 自带运行时，免安装）` : this.nodeExe, path: this.nodeExe };
+
+    // 2. REA CLI
+    let reaScript = '';
+    if (Array.isArray(this.readMcpJson()?.mcpServers?.rea?.args)) {
+      const a = this.readMcpJson().mcpServers.rea.args.find((x) => typeof x === 'string' && x.endsWith('rea.mjs'));
+      if (a && await existsAsync(this.fsPromises, a)) reaScript = a;
+    }
+    if (!reaScript && await existsAsync(this.fsPromises, DEFAULT_REA_SCRIPT)) reaScript = DEFAULT_REA_SCRIPT;
+    const managedReaScript = path.join(this.root, 'rea-cli', 'node_modules', 'rea-agents', 'scripts', 'rea.mjs');
+    if (!reaScript && await existsAsync(this.fsPromises, managedReaScript)) reaScript = managedReaScript;
+    let reaVer = '';
+    if (reaScript) {
+      const v = await this.exec(this.nodeExe, [reaScript, '--version'], 15000);
+      reaVer = v.ok ? v.stdout.trim().split(/\r?\n/)[0] : '';
+    }
+    out.reaCli = { ready: Boolean(reaScript), version: reaVer, detail: reaScript || '未安装 REA CLI（下方可一键安装并自动对齐配套技能）' };
+
+    // 3. 完整 JDK（必须同时有 java.exe 与 javac.exe，JRE 不够）
+    const javaHome = mcpEnv.JAVA_HOME || process.env.JAVA_HOME || '';
+    const jDirs = [javaHome, 'D:/SecTools', 'C:/Program Files/Java', 'C:/Program Files/Eclipse Adoptium', 'C:/Program Files/Zulu', path.join(this.root, 'jdk')].filter(Boolean);
+    let jdkDir = '';
+    for (const base of jDirs) {
+      const found = await findDirMatching(this.fsPromises, base, async (d) =>
+        (await existsAsync(this.fsPromises, path.join(d, 'bin', 'java.exe'))) &&
+        (await existsAsync(this.fsPromises, path.join(d, 'bin', 'javac.exe'))), 2);
+      if (found) { jdkDir = found; break; }
+    }
+    out.jdk = { ready: Boolean(jdkDir), detail: jdkDir || '未检测到完整 JDK（需含 javac / jdk.compiler 模块）', path: jdkDir };
+
+    // 4. Ghidra（检查 support/analyzeHeadless.bat 与原生反编译器目录）
+    const ghDirs = [mcpEnv.GHIDRA_INSTALL_DIR, mcpEnv.REA_GHIDRA_INSTALL_DIR, process.env.GHIDRA_INSTALL_DIR, 'C:/rea-tools/ghidra', 'D:/SecTools/ghidra', path.join(this.root, 'ghidra')].filter(Boolean);
+    let ghDir = '';
+    for (const base of ghDirs) {
+      const found = await findDirMatching(this.fsPromises, base, async (d) => existsAsync(this.fsPromises, path.join(d, 'support', 'analyzeHeadless.bat')), 2);
+      if (found) { ghDir = found; break; }
+    }
+    out.ghidra = { ready: Boolean(ghDir), detail: ghDir || '未安装 Ghidra（支持在线下载或本地 zip 一键导入）', path: ghDir };
+
+    // 5. JADX Bridge JAR（校验官方 SHA-256）
+    const jCandidates = [];
+    if (mcpEnv.REA_JADX_MCP_JAR) jCandidates.push(mcpEnv.REA_JADX_MCP_JAR);
+    jCandidates.push(path.join(this.root, 'jadx', JADX_OFFICIAL.name));
+    jCandidates.push(`C:/rea-tools/jadx-mcp/${JADX_OFFICIAL.name}`);
+    let jJar = '', jHashOk = null;
+    for (const c of jCandidates) {
+      if (c && await existsAsync(this.fsPromises, c)) {
+        jJar = c;
+        try { jHashOk = (await sha256File(c)) === JADX_OFFICIAL.sha256; } catch { jHashOk = null; }
+        if (jHashOk || jCandidates.indexOf(c) === jCandidates.length - 1) break;
+      }
+    }
+    if (jJar && jHashOk === false && await existsAsync(this.fsPromises, `C:/rea-tools/jadx-mcp/${JADX_OFFICIAL.name}`)) {
+      const alt = `C:/rea-tools/jadx-mcp/${JADX_OFFICIAL.name}`;
+      try { if ((await sha256File(alt)) === JADX_OFFICIAL.sha256) { jJar = alt; jHashOk = true; } } catch { /* keep */ }
+    }
+    out.jadxBridge = {
+      ready: Boolean(jJar && jHashOk !== false),
+      hashVerified: jHashOk,
+      detail: jJar ? (jHashOk === false ? `已找到 JAR 但非官方 0.7.1 审计哈希：${jJar}` : jJar) : '未安装 REA 指定的 JADX Bridge 0.7.1 JAR',
+      path: jJar,
+    };
+
+    // 6. ADB platform-tools（检查配置的 env 路径是否真实存在，避免旧路径失效）
+    const adbCandidates = [mcpEnv.REA_ADB_PATH, 'D:/platform-tools/adb.exe', 'C:/platform-tools/adb.exe', process.env.ANDROID_HOME ? path.join(process.env.ANDROID_HOME, 'platform-tools', 'adb.exe') : '', path.join(this.root, 'platform-tools', 'platform-tools', 'adb.exe')].filter(Boolean);
+    let adbPath = '', adbBrokenEnv = false;
+    for (const a of adbCandidates) {
+      if (await existsAsync(this.fsPromises, a)) { adbPath = a; break; }
+    }
+    if (!adbPath && mcpEnv.REA_ADB_PATH) adbBrokenEnv = true;
+    let adbVer = '';
+    if (adbPath) {
+      const v = await this.exec(adbPath, ['version'], 8000);
+      adbVer = v.ok ? (v.stdout.split(/\r?\n/)[0] || 'adb 可用') : '';
+    }
+    out.adb = { ready: Boolean(adbPath), brokenEnv: adbBrokenEnv, version: adbVer, detail: adbPath ? `${adbVer || adbPath}${adbBrokenEnv ? '（注意：原 env 路径失效，已回退）' : ''}` : (adbBrokenEnv ? `原 REA_ADB_PATH 文件不存在，建议一键修复：${mcpEnv.REA_ADB_PATH}` : '未检测到 ADB（Google platform-tools）'), path: adbPath };
+
+    // 7. Frida Python 工具链
+    const managedFrida = path.join(this.root, 'py-frida', 'Scripts', 'frida.exe');
+    let fridaBin = '';
+    for (const c of [managedFrida, 'D:/SecTools/pyvenv/Scripts/frida.exe', 'D:/SecTools/venv/Scripts/frida.exe', 'D:/SecTools/frida/Scripts/frida.exe']) {
+      if (await existsAsync(this.fsPromises, c)) { fridaBin = c; break; }
+    }
+    if (!fridaBin) {
+      const w = await this.exec('where.exe', ['frida'], 6000);
+      if (w.ok) fridaBin = w.stdout.trim().split(/\r?\n/)[0] || '';
+    }
+    let fridaVer = '';
+    if (fridaBin) {
+      const v = await this.exec(fridaBin, ['--version'], 10000);
+      fridaVer = v.ok ? v.stdout.trim().split(/\r?\n/)[0] : '';
+    }
+    out.frida = { ready: Boolean(fridaBin), version: fridaVer, detail: fridaBin ? `Frida ${fridaVer || ''}（${path.dirname(fridaBin)}）` : '未在托管环境检测到 frida CLI（下方可一键用 Alma 内置 uv 安装）', path: fridaBin };
+
+    return out;
+  }
+
+  // 1. 安装/修复 REA CLI（走 npmmirror 加速，npm 缺失时自动引导 npm，并同步配套 Skill 保持版本一致）
+  async installReaCli({ version = '6.5.0', registry = 'https://registry.npmmirror.com' } = {}, onProgress) {
+    await this.fsPromises.mkdir(this.root, { recursive: true });
+    // 定位 npm-cli.js；找不到则从 npmmirror 下载 npm 包引导
+    let npmCli = '';
+    const candidates = [
+      path.join(path.dirname(this.nodeExe), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+      path.join(ALMA_LOCAL, 'hermes', 'node', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    ];
+    for (const c of candidates) if (await existsAsync(this.fsPromises, c)) { npmCli = c; break; }
+
+    if (!npmCli) {
+      onProgress?.({ label: '本机无 npm-cli，正在从 npmmirror 引导便携 npm…', percent: 5 });
+      const meta = await this._fetchJson(`${registry}/npm/latest`);
+      const tgz = path.join(this.root, 'npm-bootstrap.tgz');
+      await downloadWithFallback({
+        sources: [{ label: 'npmmirror npm', url: meta.dist.tarball }],
+        destPath: tgz, fetchImpl: this.fetchImpl, fsPromises: this.fsPromises,
+      });
+      const npmExtract = path.join(this.root, 'npm-bootstrap');
+      await this.extractArchive(tgz, npmExtract, onProgress);
+      const found = await findDirMatching(this.fsPromises, npmExtract, async (d) => existsAsync(this.fsPromises, path.join(d, 'bin', 'npm-cli.js')), 3);
+      if (!found) throw new Error('npm 引导解压后未找到 bin/npm-cli.js');
+      npmCli = path.join(found, 'bin', 'npm-cli.js');
+    }
+
+    const prefix = path.join(this.root, 'rea-cli');
+    onProgress?.({ label: `正在安装 rea-agents@${version} 及其依赖（registry=${registry}）…`, percent: 15 });
+    const args = [npmCli, 'install', '--prefix', prefix, `rea-agents@${version}`, '--no-audit', '--no-fund', `--registry=${registry}`];
+    const r = await this.exec(this.nodeExe, args, 900000, { npm_config_registry: registry });
+    if (!r.ok) throw new Error(`npm 安装 REA CLI 失败：${(r.stderr || r.stdout).slice(-400)}`);
+
+    const reaScript = path.join(prefix, 'node_modules', 'rea-agents', 'scripts', 'rea.mjs');
+    if (!(await existsAsync(this.fsPromises, reaScript))) throw new Error('REA CLI 安装后未找到 scripts/rea.mjs');
+    onProgress?.({ label: 'REA CLI 安装完成，正在配置 Alma MCP 与对齐配套技能…', percent: 75 });
+
+    // 写入 mcp.json（若已存在则更新 command/args；若不存在则新增 rea 条目）
+    const raw = this.readMcpJson();
+    raw.mcpServers = raw.mcpServers || {};
+    const prevEnv = raw.mcpServers.rea?.env || {};
+    const nextCfg = { command: this.nodeExe, args: [reaScript, 'mcp'], env: prevEnv };
+    const method = raw.mcpServers.rea ? 'PUT' : 'POST';
+    const url = raw.mcpServers.rea ? `${this.almaBaseUrl}/api/mcp-servers/rea` : `${this.almaBaseUrl}/api/mcp-servers`;
+    const resp = await this.fetchImpl(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'rea', config: nextCfg }) });
+    if (!resp.ok) throw new Error(`写入 Alma REA MCP 配置失败：HTTP ${resp.status}`);
+
+    // 同步 npm 包内自带技能到 ~/.agents/skills/reverse-engineer-anything（保持 CLI/MCP/技能同版本）
+    let skillMsg = '包内未找到 skills 目录，跳过技能同步';
+    const bundledSkill = path.join(prefix, 'node_modules', 'rea-agents', 'skills', 'reverse-engineer-anything');
+    if (await existsAsync(this.fsPromises, bundledSkill)) {
+      const targetSkillRoot = path.join(os.homedir(), '.agents', 'skills');
+      const targetSkill = path.join(targetSkillRoot, 'reverse-engineer-anything');
+      await this.fsPromises.mkdir(targetSkillRoot, { recursive: true });
+      if (await existsAsync(this.fsPromises, targetSkill)) {
+        const bak = targetSkill + '.bak-before-bootstrap';
+        if (!(await existsAsync(this.fsPromises, bak))) await this.fsPromises.rename(targetSkill, bak);
+        else await this.fsPromises.rm(targetSkill, { recursive: true, force: true });
+      }
+      await this.fsPromises.cp(bundledSkill, targetSkill, { recursive: true });
+      skillMsg = `已同步配套技能到 ${targetSkill}（旧技能已备份）`;
+    }
+
+    await this.fetchImpl(`${this.almaBaseUrl}/api/mcp-client/reconnect/rea`, { method: 'POST' }).catch(() => {});
+    onProgress?.({ label: `REA MCP 已指向新版本并请求重连；${skillMsg}`, percent: 100 });
+    return { ok: true, reaScript, version, skillMsg };
+  }
+
+  // 2. 一键安装完整 JDK 21（Azul Zulu 官方 CDN 实测 ~1.1MB/s，免 GitHub 限速）
+  async installJdk(onProgress) {
+    onProgress?.({ label: '查询 Azul Zulu JDK 21 官方 CDN 包信息…', percent: 3 });
+    const api = 'https://api.azul.com/metadata/v1/zulu/packages/?java_version=21&os=windows&arch=x64&archive_type=zip&java_package_type=jdk&release_status=ga&latest=true&page_size=20';
+    const resp = await this.fetchImpl(api, { signal: AbortSignal.timeout(20000) });
+    if (!resp.ok) throw new Error(`Azul 元数据接口失败：HTTP ${resp.status}`);
+    const list = await resp.json();
+    const pkg = (Array.isArray(list) ? list : []).find((x) => {
+      const u = String(x.download_url || '');
+      return u.endsWith('.zip') && !/crac|-fx/i.test(u);
+    });
+    if (!pkg) throw new Error('Azul 返回列表中没有标准 Zulu JDK 21 zip 包');
+
+    const zipPath = path.join(this.root, 'jdk21.zip');
+    await this.fsPromises.mkdir(this.root, { recursive: true });
+    await downloadWithFallback({
+      sources: [{ label: 'Azul Zulu CDN', url: pkg.download_url }],
+      destPath: zipPath, fetchImpl: this.fetchImpl, fsPromises: this.fsPromises, stallMs: 60000,
+      onProgress: (p) => {
+        if (p.phase === 'downloading') {
+          const pct = p.total ? Math.round((p.received / p.total) * 60) : 20;
+          onProgress?.({ label: `下载 JDK 21：${(p.received / 1048576).toFixed(1)} / ${p.total ? (p.total / 1048576).toFixed(0) : '?'} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: pct });
+        } else onProgress?.({ label: p.message || `连接 ${p.sourceLabel}…`, percent: 2 });
+      },
+    });
+
+    const extractTo = path.join(this.root, 'jdk', `zulu21-${Date.now()}`);
+    await this.extractArchive(zipPath, extractTo, onProgress);
+    const jdkDir = await findDirMatching(this.fsPromises, extractTo, async (d) =>
+      (await existsAsync(this.fsPromises, path.join(d, 'bin', 'java.exe'))) &&
+      (await existsAsync(this.fsPromises, path.join(d, 'bin', 'javac.exe'))), 3);
+    if (!jdkDir) throw new Error('解压后未找到含 javac.exe 的完整 JDK 目录');
+
+    onProgress?.({ label: '写入 JAVA_HOME 与 JDK bin PATH，并重启 REA MCP…', percent: 88 });
+    await this.updateReaEnv({ JAVA_HOME: jdkDir });
+    try { await this.fsPromises.unlink(zipPath); } catch { /* cleanup zip after success */ }
+    onProgress?.({ label: `JDK 21 就绪：${jdkDir}`, percent: 100 });
+    return { ok: true, path: jdkDir };
+  }
+
+  // 3. 安装 JADX Bridge 0.7.1（强制校验 REA 官方 SHA-256；支持本地 JAR 路径导入）
+  async installJadxBridge({ mode = 'online', jarPath = '' } = {}, onProgress) {
+    const target = path.join(this.root, 'jadx', JADX_OFFICIAL.name);
+    await this.fsPromises.mkdir(path.dirname(target), { recursive: true });
+
+    if (mode === 'local') {
+      if (!jarPath || !(await existsAsync(this.fsPromises, jarPath))) throw new Error(`本地 JAR 路径不存在：${jarPath}`);
+      onProgress?.({ label: '正在计算本地 JAR 的 SHA-256 与官方哈希比对…', percent: 40 });
+      const h = await sha256File(jarPath);
+      if (h !== JADX_OFFICIAL.sha256) throw new Error(`JAR SHA-256 哈希与 REA 官方审计值不符（期望 ${JADX_OFFICIAL.sha256.slice(0, 16)}…，实际 ${h.slice(0, 16)}…）。请使用官方 0.7.1 包。`);
+      await this.fsPromises.copyFile(jarPath, target);
+    } else {
+      onProgress?.({ label: '准备下载 JADX Bridge 0.7.1（40.65MB）…', percent: 2 });
+      const apiAssetUrl = `https://api.github.com/repos/${JADX_OFFICIAL.repo}/releases/assets/571963366`;
+      const sources = [
+        { label: 'GitHub API 资产通道', url: apiAssetUrl, headers: { Accept: 'application/octet-stream' }, expectedBytes: 42600000 },
+        { label: '加速镜像 gh-proxy', url: `https://gh-proxy.com/${JADX_OFFICIAL.browserUrl}`, expectedBytes: 42600000 },
+        { label: 'GitHub 官方直连', url: JADX_OFFICIAL.browserUrl, expectedBytes: 42600000 },
+      ];
+      await downloadWithFallback({
+        sources, destPath: target, fetchImpl: this.fetchImpl, fsPromises: this.fsPromises,
+        stallMs: 45000, minSpeedBps: 60 * 1024, lowSpeedGraceMs: 18000,
+        onProgress: (p) => {
+          if (p.phase === 'downloading') {
+            const pct = p.total ? 2 + Math.round((p.received / p.total) * 68) : 20;
+            onProgress?.({ label: `下载 JADX JAR（${p.sourceLabel}）：${(p.received / 1048576).toFixed(1)} MB（${(p.speedBps / 1024).toFixed(0)} KB/s）`, percent: pct });
+          } else onProgress?.({ label: p.message || `尝试 ${p.sourceLabel}…`, percent: 2 });
+        },
+      });
+      onProgress?.({ label: '下载完成，正在校验官方 SHA-256…', percent: 74 });
+      const h = await sha256File(target);
+      if (h !== JADX_OFFICIAL.sha256) {
+        try { await this.fsPromises.unlink(target); } catch { /* ignore */ }
+        throw new Error(`JAR SHA-256 校验不通过（${h}），已删除。建议使用“本地 JAR 路径导入”。`);
+      }
+    }
+
+    onProgress?.({ label: '写入 REA_JADX_MCP_JAR 并刷新 REA MCP…', percent: 88 });
+    await this.updateReaEnv({ REA_JADX_MCP_JAR: target });
+    onProgress?.({ label: `JADX Bridge 0.7.1 配置完成：${target}`, percent: 100 });
+    return { ok: true, path: target };
+  }
+
+  // 4. 安装 Ghidra：online 多源下载（大文件配低速换源）或 localZip 本地压缩包一键解压绑定
+  async installGhidra({ mode = 'online', zipPath = '' } = {}, onProgress) {
+    await this.fsPromises.mkdir(path.join(this.root, 'ghidra'), { recursive: true });
+    let archive = zipPath;
+
+    if (mode === 'local') {
+      if (!archive || !(await existsAsync(this.fsPromises, archive))) throw new Error(`本地 Ghidra zip 路径不存在：${archive}`);
+    } else {
+      onProgress?.({ label: '查询 Ghidra 官方最新 Release…', percent: 2 });
+      const rel = await this._fetchJson('https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/latest');
+      const asset = (rel.assets || []).find((a) => a.name.endsWith('.zip'));
+      if (!asset) throw new Error('Ghidra 最新 Release 中未找到 zip 资产');
+      archive = path.join(this.root, 'ghidra', asset.name);
+      const sources = [
+        { label: 'GitHub API 资产通道', url: asset.url, headers: { Accept: 'application/octet-stream' }, expectedBytes: asset.size },
+        { label: '加速镜像 gh-proxy', url: `https://gh-proxy.com/${asset.browser_download_url}`, expectedBytes: asset.size },
+      ];
+      await downloadWithFallback({
+        sources, destPath: archive, fetchImpl: this.fetchImpl, fsPromises: this.fsPromises,
+        stallMs: 45000, minSpeedBps: 120 * 1024, lowSpeedGraceMs: 20000,
+        onProgress: (p) => {
+          if (p.phase === 'downloading') {
+            const pct = p.total ? 2 + Math.round((p.received / p.total) * 55) : 20;
+            onProgress?.({ label: `下载 Ghidra（${p.sourceLabel}）：${(p.received / 1048576).toFixed(1)} / ${(p.total / 1048576).toFixed(0)} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: pct });
+          } else onProgress?.({ label: p.message || `尝试 ${p.sourceLabel}…`, percent: 2 });
+        },
+      });
+    }
+
+    const extractDir = path.join(this.root, 'ghidra', `pkg-${Date.now()}`);
+    await this.extractArchive(archive, extractDir, onProgress);
+    const ghDir = await findDirMatching(this.fsPromises, extractDir, async (d) =>
+      existsAsync(this.fsPromises, path.join(d, 'support', 'analyzeHeadless.bat')), 3);
+    if (!ghDir) throw new Error('Ghidra 解压后未找到 support/analyzeHeadless.bat，请确认 zip 为官方完整包');
+
+    onProgress?.({ label: '绑定 GHIDRA_INSTALL_DIR / REA_GHIDRA_INSTALL_DIR 并刷新 REA MCP…', percent: 92 });
+    await this.updateReaEnv({ GHIDRA_INSTALL_DIR: ghDir, REA_GHIDRA_INSTALL_DIR: ghDir });
+    onProgress?.({ label: `Ghidra 已绑定：${ghDir}`, percent: 100 });
+    return { ok: true, path: ghDir };
+  }
+
+  // 5. 一键安装 ADB（Google 官方 platform-tools zip，实测 ~3MB/s，几秒完成）
+  async installAdb(onProgress) {
+    const zipPath = path.join(this.root, 'platform-tools.zip');
+    await this.fsPromises.mkdir(this.root, { recursive: true });
+    await downloadWithFallback({
+      sources: [{ label: 'Google dl.google.com', url: GOOGLE_PLATFORM_TOOLS_URL }],
+      destPath: zipPath, fetchImpl: this.fetchImpl, fsPromises: this.fsPromises, stallMs: 30000,
+      onProgress: (p) => {
+        if (p.phase === 'downloading') onProgress?.({ label: `下载 Google platform-tools：${(p.received / 1048576).toFixed(1)} MB（${(p.speedBps / 1048576).toFixed(2)} MB/s）`, percent: Math.round((p.total ? p.received / p.total : 0.4) * 60) });
+      },
+    });
+    const extractDir = path.join(this.root, 'platform-tools');
+    await this.extractArchive(zipPath, extractDir, onProgress);
+    const adbPath = path.join(extractDir, 'platform-tools', 'adb.exe');
+    if (!(await existsAsync(this.fsPromises, adbPath))) throw new Error('platform-tools 解压后未找到 adb.exe');
+    const v = await this.exec(adbPath, ['version'], 10000);
+    onProgress?.({ label: '写入 REA_ADB_PATH 并刷新 REA MCP…', percent: 90 });
+    await this.updateReaEnv({ REA_ADB_PATH: adbPath });
+    try { await this.fsPromises.unlink(zipPath); } catch { /* ignore */ }
+    onProgress?.({ label: `ADB 安装完成：${v.ok ? v.stdout.split(/\r?\n/)[0] : adbPath}`, percent: 100 });
+    return { ok: true, path: adbPath, version: v.stdout.split(/\r?\n/)[0] };
+  }
+
+  // 6. 一键安装 Frida Python 工具链（Alma 内置 uv + PyPI CDN，白板机免预装 Python）
+  async installFrida(onProgress) {
+    if (!(await existsAsync(this.fsPromises, this.uvExe)) && this.uvExe === ALMA_BUNDLED_UV) {
+      throw new Error('未找到 Alma 内置 uv.exe，也无法使用系统 uv');
+    }
+    const venvDir = path.join(this.root, 'py-frida');
+    onProgress?.({ label: '使用 Alma 内置 uv 创建 Python 3.12 独立环境（无需系统 Python）…', percent: 10 });
+    const v = await this.exec(this.uvExe, ['venv', venvDir, '--python', '3.12'], 300000);
+    if (!v.ok) throw new Error(`uv venv 创建失败：${(v.stderr || v.stdout).slice(-400)}`);
+
+    const pyExe = path.join(venvDir, 'Scripts', 'python.exe');
+    onProgress?.({ label: '从 PyPI 安装 frida、frida-tools、objection…', percent: 35 });
+    const p = await this.exec(this.uvExe, ['pip', 'install', '--python', pyExe, 'frida', 'frida-tools', 'objection'], 600000);
+    if (!p.ok) throw new Error(`uv pip 安装 Frida 失败：${(p.stderr || p.stdout).slice(-400)}`);
+
+    const fridaBin = path.join(venvDir, 'Scripts', 'frida.exe');
+    const fv = await this.exec(fridaBin, ['--version'], 15000);
+    onProgress?.({ label: `Frida 工具链就绪（版本 ${fv.stdout.trim()}，含 frida-ps / objection）`, percent: 100 });
+    return { ok: true, binDir: path.dirname(fridaBin), version: fv.stdout.trim(), note: `命令行路径：${path.dirname(fridaBin)}（REA 内部 Frida 分析走其内置模块，这套 CLI 供脚本与终端调试使用）` };
+  }
+
+  async _fetchJson(url) {
+    const r = await this.fetchImpl(url, { headers: { 'User-Agent': 'Asuna-Workbench-Bootstrap/1.0' }, signal: AbortSignal.timeout(25000) });
+    if (!r.ok) throw new Error(`请求 ${url} 失败：HTTP ${r.status}`);
+    return r.json();
+  }
+
+  // 7. 手动绑定已有工具路径（Ghidra 目录 / JDK 目录 / JADX JAR 路径，立即写 env 生效）
+  async bindManualPaths({ ghidraDir, jdkDir, jadxJar, wiresharkDir } = {}, onProgress) {
+    const patch = {};
+    if (ghidraDir) { patch.GHIDRA_INSTALL_DIR = path.resolve(ghidraDir); patch.REA_GHIDRA_INSTALL_DIR = path.resolve(ghidraDir); }
+    if (jdkDir) patch.JAVA_HOME = path.resolve(jdkDir);
+    if (jadxJar) patch.REA_JADX_MCP_JAR = path.resolve(jadxJar);
+    if (wiresharkDir) {
+      patch.REA_TSHARK_COMMAND = path.join(path.resolve(wiresharkDir), 'tshark.exe');
+      patch.REA_CAPINFOS_COMMAND = path.join(path.resolve(wiresharkDir), 'capinfos.exe');
+    }
+    if (Object.keys(patch).length === 0) throw new Error('没有需要绑定的路径（请至少填写一项）');
+    onProgress?.({ label: '正在通过官方接口写入路径到 REA MCP env…', percent: 40 });
+    await this.updateReaEnv(patch);
+    onProgress?.({ label: '路径已写入并重启 REA MCP', percent: 100 });
+    return { ok: true, patch };
+  }
+
+  // 8. 保存具体逆向参数（REA_ANALYSIS_PROVIDER、JADX 堆内存/并发核数等）
+  async applyReverseParams({ provider = '', jadxHeapMib = '', jadxProcessors = '' } = {}, onProgress) {
+    const patch = {};
+    if (provider === 'auto' || provider === 'ghidra' || provider === 'ida') patch.REA_ANALYSIS_PROVIDER = provider;
+    else patch.REA_ANALYSIS_PROVIDER = null;
+    if (String(jadxHeapMib || '').trim()) patch.REA_JADX_HEAP_MIB = String(Math.max(256, Math.floor(Number(jadxHeapMib))));
+    else patch.REA_JADX_HEAP_MIB = null;
+    if (String(jadxProcessors || '').trim()) patch.REA_JADX_ACTIVE_PROCESSOR_COUNT = String(Math.max(1, Math.floor(Number(jadxProcessors))));
+    else patch.REA_JADX_ACTIVE_PROCESSOR_COUNT = null;
+    onProgress?.({ label: '写入逆向引擎参数并重启 REA MCP…', percent: 50 });
+    const env = await this.updateReaEnv(patch);
+    return { ok: true, applied: patch, envSnapshot: Object.fromEntries(Object.entries(env).filter(([k]) => ['REA_ANALYSIS_PROVIDER', 'REA_JADX_HEAP_MIB', 'REA_JADX_ACTIVE_PROCESSOR_COUNT'].includes(k))) };
+  }
+
+  // 9. 白板机全套一键补全：先检测再只补缺失项；单项失败不阻断后续项，输出逐项结果报告
+  async installAllBootstrap({ ghidraMode = 'online', ghidraZip = '', reaVersion = '6.5.0' } = {}, onProgress) {
+    onProgress?.({ label: '正在扫描本机现有环境（识别已装组件，避免重复下载）…', percent: 1 });
+    const cur = await this.detectTools();
+
+    const steps = [
+      { key: 'reaCli', label: 'REA CLI 与配套技能', skip: cur.reaCli.ready, run: (p) => this.installReaCli({ version: reaVersion || '6.5.0' }, p) },
+      { key: 'jdk', label: '完整 JDK 21', skip: cur.jdk.ready, run: (p) => this.installJdk(p) },
+      { key: 'adb', label: 'ADB platform-tools', skip: cur.adb.ready && !cur.adb.brokenEnv, run: (p) => this.installAdb(p) },
+      { key: 'frida', label: 'Frida Python 工具链', skip: cur.frida.ready, run: (p) => this.installFrida(p) },
+      { key: 'jadxBridge', label: 'JADX Bridge 0.7.1', skip: cur.jadxBridge.ready, run: (p) => this.installJadxBridge({ mode: 'online' }, p) },
+      { key: 'ghidra', label: 'Ghidra', skip: cur.ghidra.ready, run: (p) => this.installGhidra(ghidraMode === 'local' && ghidraZip ? { mode: 'local', zipPath: ghidraZip } : { mode: 'online' }, p) },
+    ];
+
+    const results = [];
+    for (let i = 0; i < steps.length; i++) {
+      const s = steps[i];
+      const basePct = Math.round((i / steps.length) * 96);
+      const span = 96 / steps.length;
+      if (s.skip) {
+        results.push({ label: s.label, ok: true, skipped: true, message: '本机已就绪，跳过' });
+        onProgress?.({ label: `【${i + 1}/${steps.length}】${s.label}：已就绪跳过`, percent: Math.round(basePct + span) });
+        continue;
+      }
+      try {
+        const r = await s.run((sub) => onProgress?.({ label: `【${i + 1}/${steps.length}】${sub.label || s.label}`, percent: Math.min(96, Math.round(basePct + span * ((sub.percent || 0) / 100))) }));
+        results.push({ label: s.label, ok: true, skipped: false, message: (r && (r.path || r.version)) ? String(r.path || r.version) : '安装并配置成功' });
+      } catch (err) {
+        results.push({ label: s.label, ok: false, skipped: false, message: String(err?.message || err).slice(0, 200) });
+        onProgress?.({ label: `【${i + 1}/${steps.length}】${s.label} 未完成：${String(err?.message || err).slice(0, 60)}`, percent: Math.round(basePct + span) });
+      }
+    }
+
+    onProgress?.({ label: '全套补全流程结束', percent: 100 });
+    const okCount = results.filter((r) => r.ok).length;
+    return { ok: results.every((r) => r.ok), results, summary: `共 ${steps.length} 项：${okCount} 项成功/已就绪，${results.length - okCount} 项未完成（详见列表，可换本地导入方式单独重试）` };
+  }
+
+  async _fetchJson(url) {
+    const r = await this.fetchImpl(url, { headers: { 'User-Agent': 'Asuna-Workbench-Bootstrap/1.0' }, signal: AbortSignal.timeout(25000) });
+    if (!r.ok) throw new Error(`请求 ${url} 失败：HTTP ${r.status}`);
+    return r.json();
+  }
+}

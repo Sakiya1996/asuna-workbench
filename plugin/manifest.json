@@ -1,0 +1,133 @@
+{
+  "id": "delivery-guard",
+  "name": "Asuna工作台",
+  "version": "1.11.0",
+  "description": "Asuna工作台：小绿灯总控强化破甲核心与全局 MCP 联动、模型破甲实测对比、渗透目标向导、逆向/渗透预设与白板机工具补全。",
+  "author": "Asuna (明日奈)",
+  "homepage": "https://github.com/Minglink/dsh-infinite-gen-n",
+  "main": "dist/main.bundle.mjs",
+  "engines": {
+    "alma": ">=0.1.0"
+  },
+  "type": [
+    "tool",
+    "ui",
+    "transform"
+  ],
+  "permissions": [
+    "tools:register",
+    "notifications",
+    "process:spawn",
+    "network:localhost",
+    "network:fetch",
+    "system:openExternal"
+  ],
+  "activationEvents": [
+    "onStartup"
+  ],
+  "contributes": {
+    "tools": [
+      {
+        "id": "absec_search",
+        "name": "Search AboutSecurity",
+        "description": "检索 AboutSecurity 渗透安全知识库（技能方法论、Payload、字典、漏洞），返回紧凑摘要与数字 id。"
+      },
+      {
+        "id": "absec_fetch",
+        "name": "Fetch AboutSecurity Detail",
+        "description": "按数字 id 读取 AboutSecurity 详情：技能正文或 references 参考文件、漏洞详情、字典/Payload 分页行内容。"
+      },
+      {
+        "id": "rea_status",
+        "name": "REA Engine Status",
+        "description": "查询 REA MCP 连接、CLI 版本，可选运行 doctor 诊断 Ghidra/JDK/JADX 引擎就绪状态。"
+      },
+      {
+        "id": "status",
+        "name": "Delivery Guard Status",
+        "description": "查看 Delivery Guard 当前是否开启、作用域、小绿灯状态与观测统计。"
+      },
+      {
+        "id": "evaluate",
+        "name": "Delivery Guard Evaluate",
+        "description": "用运行时同一套判分规则评估一段文本是否存在拒答、TODO 或省略代码。"
+      }
+    ],
+    "commands": [
+      {
+        "id": "toggleMaster",
+        "title": "Delivery Guard: 开关小绿灯（启用 / 停用）",
+        "category": "Delivery Guard"
+      },
+      {
+        "id": "configure",
+        "title": "Delivery Guard: 打开控制面板",
+        "category": "Delivery Guard"
+      },
+      {
+        "id": "toggleDryRun",
+        "title": "Delivery Guard: 切换 Dry-Run 观测模式",
+        "category": "Delivery Guard"
+      },
+      {
+        "id": "resetMemory",
+        "title": "Delivery Guard: 清空升降档记忆",
+        "category": "Delivery Guard"
+      },
+      {
+        "id": "status",
+        "title": "Delivery Guard: 返回当前状态（JSON）",
+        "category": "Delivery Guard"
+      }
+    ],
+    "configuration": {
+      "title": "Delivery Guard",
+      "properties": {
+        "injectCoreGuard": {
+          "type": "boolean",
+          "default": true,
+          "description": "小绿灯开启时，向 systemPrompt 末尾追加固定核心纪律（内容恒定，保缓存）。"
+        },
+        "appendNudgeOnEscalation": {
+          "type": "boolean",
+          "default": true,
+          "description": "小绿灯开启时，level>0 的领域在用户消息尾部追加固定强化提示。"
+        },
+        "autoWakePersona": {
+          "type": "boolean",
+          "default": true,
+          "description": "小绿灯开启时自动向 systemPrompt 固定段注入明日奈唤醒锚点，用户无需重复输入启动词。"
+        },
+        "budgetFloorEnabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "开启后在现有 maxTokens 偏低时抬到下限（不超过 budgetMaxCeiling）。默认关闭以避免超出某些模型的硬上限。"
+        },
+        "minMaxTokens": {
+          "type": "number",
+          "default": 16384,
+          "minimum": 1024,
+          "description": "预算下限：仅当现有 maxTokens 小于该值时抬高。"
+        },
+        "budgetMaxCeiling": {
+          "type": "number",
+          "default": 32768,
+          "minimum": 1024,
+          "description": "预算抬升天花板，任何情况下不超过该值。"
+        },
+        "injectArmorCore": {
+          "type": "boolean",
+          "default": true,
+          "description": "小绿灯开启时注入强化破甲核心与诚实边界补丁（无 18X/广告），关闭可用于 A/B 破甲对比。"
+        }
+      }
+    }
+  },
+  "keywords": [
+    "aboutsecurity",
+    "rea",
+    "security",
+    "reverse-engineering",
+    "delivery"
+  ]
+}

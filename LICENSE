@@ -1,0 +1,15 @@
+Asuna工作台（明日奈）License — CC BY-NC-SA 4.0
+
+本发行包中的代码、界面与文档（除特别注明出处的外部开源项目外）遵循
+Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0) 许可协议：
+- 署名（BY）：使用时需保留作者/项目署名与来源说明。
+- 非商业性使用（NC）：不得用于商业售卖或营利性服务。
+- 相同方式共享（SA）：修改或改编后的衍生作品需以相同许可协议发布。
+
+协议全文：https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+
+鸣谢与出处说明：
+- 本插件在「细分攻防域标签、开头窗口判分与软性替代（FALLBACK）判分思路、判分结果命中短语展示」的设计思路上参考了第三方项目
+  fujiang-dsh（富江破甲，https://github.com/c3cvld7aag/fujiang-dsh ，作者 c3cvld7aag，采用 CC-BY-NC-SA-4.0 许可）。
+  本项目未复制其提示词正文、人设话术或营销内容，所有相关判分代码与提示词模板均为本插件原创编写。
+- REA 逆向工具链相关接口对接基于其公开产品能力；AboutSecurity 语料与 context1337 项目版权归原作者所有。
