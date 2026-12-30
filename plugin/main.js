@@ -24,7 +24,7 @@ import { ArmorTestController } from './src/armor-runner.js';
 
 const STORAGE_KEY = 'delivery-guard-state-v2';
 const LEGACY_STORAGE_KEY = 'delivery-guard-state-v1';
-const PLUGIN_VERSION = '1.12.0';
+const PLUGIN_VERSION = '1.13.0';
 
 const DEFAULT_FALLBACK_CORE = [
   '# 完整交付纪律（插件注入）',
@@ -220,11 +220,12 @@ export async function activate(context, overrides = {}) {
     resolveThreadId: () => resolveThreadId(),
     sendThreadFn,
     onAfterSearch: () => view.refreshStatus(),
-    aiModelFn: overrides.currentThreadModelFn || resolveCurrentThreadModelFn,
+    aiModelFn: overrides.aiModelFn !== undefined ? overrides.aiModelFn : ((overrides.absecService || overrides.aiFetchImpl) ? null : resolveCurrentThreadModelFn),
     aiFetchImpl: overrides.aiFetchImpl || null,
     almaBaseUrl,
     probeFn: overrides.probeFn,
-    aiTimeoutMs: overrides.aiTimeoutMs || 45000,
+    probePortsFn: overrides.probePortsFn,
+    aiTimeoutMs: overrides.aiTimeoutMs || 60000,
   });
 
   const jobs = new JobRunner({

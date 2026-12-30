@@ -268,6 +268,9 @@ export const PANEL_SCRIPT = `(function () {
       sumHtml += '<div class="provider-box" style="margin-top:10px;border-color:var(--ok-line);background:var(--ok-tint)">';
       sumHtml += '<div class="pills"><span class="pill ok">识别为：' + esc(a.targetLabel) + '</span>' + (a.port ? '<span class="pill">端口 ' + a.port + '</span>' : '') + (a.params && a.params.length ? '<span class="pill warn">参数：' + esc(a.params.join('、')) + '</span>' : '') + '</div>';
       sumHtml += '<div style="font-size:12px;margin-top:7px;line-height:1.55">' + esc(a.plainSummary) + '</div>';
+      if (tg.fingerprint && tg.fingerprint.openPorts && tg.fingerprint.openPorts.length) {
+        sumHtml += '<div class="mono-sm" style="margin-top:5px">主机开放端口面：' + tg.fingerprint.openPorts.map(function (pt) { return esc(pt.port + '(' + (pt.service || '') + ')'); }).join('、') + '</div>';
+      }
       if (tg.fingerprint && tg.fingerprint.probed) {
         sumHtml += '<div class="mono-sm" style="margin-top:6px">现场探测：HTTP ' + esc(tg.fingerprint.status || '?') + ' · ' + esc(tg.fingerprint.title || tg.fingerprint.summary || '') + (tg.fingerprint.endpoints && tg.fingerprint.endpoints.length ? ' · 登录/接口：' + esc(tg.fingerprint.endpoints.slice(0, 2).join('、')) : '') + '</div>';
       } else if (tg.fingerprint && tg.fingerprint.probed === false) {
@@ -277,8 +280,9 @@ export const PANEL_SCRIPT = `(function () {
       if (tg.aiPlan && tg.planSource === 'ai') {
         var ap = tg.aiPlan;
         sumHtml += '<div class="provider-box" style="margin-top:8px;border-color:var(--ok-line);background:var(--ok-tint)">';
-        sumHtml += '<div class="pills" style="margin-bottom:6px"><span class="pill ok">AI 定制方案</span>' + (ap.skipBruteForce ? '<span class="pill warn">免盲目爆破</span>' : '') + '<span class="pill">精选资料 ' + (ap.selectedIds ? ap.selectedIds.length : 0) + ' 项</span>' + (tg.aiModel ? '<span class="pill">' + esc(String(tg.aiModel).split(':').pop()) + '</span>' : '') + '</div>';
+        sumHtml += '<div class="pills" style="margin-bottom:6px"><span class="pill ok">AI 高级定制方案</span>' + (ap.skipBruteForce ? '<span class="pill warn">非爆破优先</span>' : '') + '<span class="pill">精选资料 ' + (ap.selectedIds ? ap.selectedIds.length : 0) + ' 项</span>' + (tg.aiModel ? '<span class="pill">' + esc(String(tg.aiModel).split(':').pop()) + '</span>' : '') + '</div>';
         sumHtml += '<div style="font-size:12.5px;font-weight:600;margin-bottom:6px">' + esc(ap.targetSummary) + '</div>';
+        if (ap.strategyPriority && ap.strategyPriority.length) sumHtml += '<div class="mono-sm" style="margin-bottom:5px">优先打法：' + ap.strategyPriority.map(function (s) { return esc(s); }).join(' → ') + '</div>';
         if (ap.recommendedTools && ap.recommendedTools.length) sumHtml += '<div class="pills" style="margin-bottom:6px">' + ap.recommendedTools.map(function (t) { return '<span class="tag">' + esc(t) + '</span>'; }).join('') + '</div>';
         sumHtml += '<ol style="margin:4px 0 8px 18px;padding:0;font-size:12px;line-height:1.6">' + (ap.steps || []).map(function (s) { return '<li style="margin-bottom:4px">' + esc(s) + '</li>'; }).join('') + '</ol>';
         if (ap.selectedItems && ap.selectedItems.length) {

@@ -1,10 +1,10 @@
 // L3 领域控制器：新手目标对象自动向导（分析 -> 多路并行检索与别名接力 -> 原地详情 -> 一键交给 AI）。
 
 import { analyzeTargetObject, buildHandoffPrompt } from './target-router.js';
-import { probeWebFingerprint, planWithAi, buildAiHandoffPrompt } from './target-planner-ai.js';
+import { probeWebFingerprint, probeHostServices, PORT_SERVICE_QUERIES, planWithAi, buildAiHandoffPrompt } from './target-planner-ai.js';
 
 export class TargetGuideController {
-  constructor({ absecService, onChange, isMasterOn, ensureMasterOn, resolveThreadId, sendThreadFn, onAfterSearch, aiFetchImpl, aiModelFn, almaBaseUrl, probeFn, aiTimeoutMs = 45000 }) {
+  constructor({ absecService, onChange, isMasterOn, ensureMasterOn, resolveThreadId, sendThreadFn, onAfterSearch, aiFetchImpl, aiModelFn, almaBaseUrl, probeFn, probePortsFn, aiTimeoutMs = 60000 }) {
     this.absecService = absecService;
     this.onChange = onChange || (() => {});
     this.isMasterOn = isMasterOn || (() => false);
@@ -15,7 +15,8 @@ export class TargetGuideController {
     this.aiFetchImpl = aiFetchImpl || null;
     this.aiModelFn = aiModelFn || null;
     this.almaBaseUrl = almaBaseUrl || `http://127.0.0.1:${process.env.ALMA_PORT || 23001}`;
-    this.probeFn = probeFn !== undefined ? probeFn : (urlText) => probeWebFingerprint(urlText, { fetchImpl: this.aiFetchImpl || globalThis.fetch.bind(globalThis) });
+    this.probeFn = probeFn !== undefined ? probeFn : ((urlText, signal) => probeWebFingerprint(urlText, { fetchImpl: this.aiFetchImpl || globalThis.fetch.bind(globalThis), externalSignal: signal }));
+    this.probePortsFn = probePortsFn !== undefined ? probePortsFn : ((t, signal) => probeHostServices(t, { externalSignal: signal }));
     this.aiTimeoutMs = aiTimeoutMs;
 
     this.data = {
@@ -24,11 +25,15 @@ export class TargetGuideController {
       aiPlan: null, planSource: '', planNote: '', aiModel: '', fingerprint: null,
     };
     this.seq = 0;
+    this.abortController = null;
     this.disposed = false;
   }
 
   async search(inputText) {
     const text = String(inputText ?? '').trim();
+    this.abortController?.abort();
+    this.abortController = new AbortController();
+    const mySignal = this.abortController.signal;
     const seq = ++this.seq;
     this.data.input = text;
     this.data.error = '';
@@ -59,8 +64,11 @@ export class TargetGuideController {
     try {
       // 指纹探测与知识库检索并行进行，节省等待时间
       const fpPromise = typeof this.probeFn === 'function'
-        ? Promise.resolve().then(() => this.probeFn(text)).catch((e) => ({ probed: false, error: String(e?.message || e) }))
+        ? Promise.resolve().then(() => mySignal.aborted ? null : this.probeFn(text, mySignal)).catch((e) => ({ probed: false, error: String(e?.message || e) }))
         : Promise.resolve(null);
+      const portsPromise = typeof this.probePortsFn === 'function'
+        ? Promise.resolve().then(() => mySignal.aborted ? { openPorts: [] } : this.probePortsFn(text, mySignal)).catch(() => ({ openPorts: [] }))
+        : Promise.resolve({ openPorts: [] });
 
       const results = await Promise.all(a.plan.map(async (p) => {
         let r = await this.absecService.search({ query: p.query || '', type: p.type || '', product: p.product || '', limit: p.limit || 6 });
@@ -78,9 +86,12 @@ export class TargetGuideController {
         }
         return { r, usedQuery };
       }));
-      const fp = await fpPromise;
+      const [fpRaw, portInfo] = await Promise.all([fpPromise, portsPromise]);
       if (seq !== this.seq || this.disposed) return { ok: false, superseded: true };
-      this.data.fingerprint = fp;
+      const openPorts = Array.isArray(portInfo?.openPorts) ? portInfo.openPorts : [];
+      const mergedFp = fpRaw ? { ...fpRaw, openPorts, host: portInfo?.host || null } : { probed: false, openPorts, host: portInfo?.host || null };
+      this.data.fingerprint = mergedFp;
+      const fp = this.data.fingerprint;
 
       this.data.groups = a.plan.map((p, i) => {
         const r = results[i]?.r || {};
@@ -93,14 +104,22 @@ export class TargetGuideController {
         };
       });
 
-      // 若现场指纹识别到具体厂商/产品（如小米 MiWiFi 路由），额外定向查一次产品资料补充给 AI 候选池
-      const fpExtraKeywords = [];
-      if (fp && fp.signals && fp.signals.some((s) => s.includes('小米') || s.includes('MiWiFi'))) fpExtraKeywords.push('小米路由器', 'MiWiFi');
-      for (const kw of fpExtraKeywords) {
-        const rExtra = await this.absecService.search({ query: kw, type: '', limit: 6 }).catch(() => null);
+      // 按现场开放端口服务 + Web 厂商特征自动扩充高级打法候选资料（最多 3 路定向补查，避免泛化过载）
+      const extraKeywords = [];
+      for (const p of openPorts) {
+        const q = PORT_SERVICE_QUERIES[p.port];
+        if (q && !extraKeywords.includes(q)) extraKeywords.push(q);
+      }
+      if (fp.signals && fp.signals.some((s) => s.includes('小米') || s.includes('MiWiFi'))) {
+        for (const kw of ['小米路由器', 'MiWiFi']) if (!extraKeywords.includes(kw)) extraKeywords.push(kw);
+      }
+      let addedExtra = 0;
+      for (const kw of extraKeywords) {
+        if (addedExtra >= 3) break;
+        const rExtra = await this.absecService.search({ query: kw, type: '', limit: 5 }).catch(() => null);
         if (rExtra && (rExtra.total || 0) > 0 && Array.isArray(rExtra.items) && rExtra.items.length) {
-          this.data.groups.push({ label: `现场指纹补充资料（${kw}）`, reason: '根据探测到的页面标题/特征自动补查的厂商相关技能与漏洞', type: '', query: kw, product: '', total: rExtra.total || 0, ok: true, error: '', items: rExtra.items.slice(0, 6) });
-          break;
+          this.data.groups.push({ label: `服务/指纹补充资料（${kw}）`, reason: '根据现场开放端口或产品特征自动定向补查的高级技术/漏洞资料', type: '', query: kw, product: '', total: rExtra.total || 0, ok: true, error: '', items: rExtra.items.slice(0, 5) });
+          addedExtra++;
         }
       }
 
@@ -109,9 +128,10 @@ export class TargetGuideController {
       this.onChange();
       await this.onAfterSearch();
 
+      if (seq !== this.seq || this.disposed || mySignal.aborted) return { ok: false, superseded: true };
       const aiRes = await planWithAi({
         input: text, localAnalysis: a, fingerprint: this.data.fingerprint, groups: this.data.groups,
-        aiModelFn: this.aiModelFn, aiFetchImpl: this.aiFetchImpl, baseUrl: this.almaBaseUrl, timeoutMs: this.aiTimeoutMs,
+        aiModelFn: this.aiModelFn, aiFetchImpl: this.aiFetchImpl, baseUrl: this.almaBaseUrl, timeoutMs: this.aiTimeoutMs, externalSignal: mySignal,
       });
       if (seq !== this.seq || this.disposed) return { ok: false, superseded: true };
 
@@ -220,6 +240,7 @@ export class TargetGuideController {
 
   dispose() {
     this.disposed = true;
+    this.abortController?.abort();
     this.seq += 1; // 使正在飞行的检索结果失效
   }
 }

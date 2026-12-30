@@ -1096,6 +1096,9 @@ var PANEL_SCRIPT = `(function () {
       sumHtml += '<div class="provider-box" style="margin-top:10px;border-color:var(--ok-line);background:var(--ok-tint)">';
       sumHtml += '<div class="pills"><span class="pill ok">识别为：' + esc(a.targetLabel) + '</span>' + (a.port ? '<span class="pill">端口 ' + a.port + '</span>' : '') + (a.params && a.params.length ? '<span class="pill warn">参数：' + esc(a.params.join('、')) + '</span>' : '') + '</div>';
       sumHtml += '<div style="font-size:12px;margin-top:7px;line-height:1.55">' + esc(a.plainSummary) + '</div>';
+      if (tg.fingerprint && tg.fingerprint.openPorts && tg.fingerprint.openPorts.length) {
+        sumHtml += '<div class="mono-sm" style="margin-top:5px">主机开放端口面：' + tg.fingerprint.openPorts.map(function (pt) { return esc(pt.port + '(' + (pt.service || '') + ')'); }).join('、') + '</div>';
+      }
       if (tg.fingerprint && tg.fingerprint.probed) {
         sumHtml += '<div class="mono-sm" style="margin-top:6px">现场探测：HTTP ' + esc(tg.fingerprint.status || '?') + ' · ' + esc(tg.fingerprint.title || tg.fingerprint.summary || '') + (tg.fingerprint.endpoints && tg.fingerprint.endpoints.length ? ' · 登录/接口：' + esc(tg.fingerprint.endpoints.slice(0, 2).join('、')) : '') + '</div>';
       } else if (tg.fingerprint && tg.fingerprint.probed === false) {
@@ -1105,8 +1108,9 @@ var PANEL_SCRIPT = `(function () {
       if (tg.aiPlan && tg.planSource === 'ai') {
         var ap = tg.aiPlan;
         sumHtml += '<div class="provider-box" style="margin-top:8px;border-color:var(--ok-line);background:var(--ok-tint)">';
-        sumHtml += '<div class="pills" style="margin-bottom:6px"><span class="pill ok">AI 定制方案</span>' + (ap.skipBruteForce ? '<span class="pill warn">免盲目爆破</span>' : '') + '<span class="pill">精选资料 ' + (ap.selectedIds ? ap.selectedIds.length : 0) + ' 项</span>' + (tg.aiModel ? '<span class="pill">' + esc(String(tg.aiModel).split(':').pop()) + '</span>' : '') + '</div>';
+        sumHtml += '<div class="pills" style="margin-bottom:6px"><span class="pill ok">AI 高级定制方案</span>' + (ap.skipBruteForce ? '<span class="pill warn">非爆破优先</span>' : '') + '<span class="pill">精选资料 ' + (ap.selectedIds ? ap.selectedIds.length : 0) + ' 项</span>' + (tg.aiModel ? '<span class="pill">' + esc(String(tg.aiModel).split(':').pop()) + '</span>' : '') + '</div>';
         sumHtml += '<div style="font-size:12.5px;font-weight:600;margin-bottom:6px">' + esc(ap.targetSummary) + '</div>';
+        if (ap.strategyPriority && ap.strategyPriority.length) sumHtml += '<div class="mono-sm" style="margin-bottom:5px">优先打法：' + ap.strategyPriority.map(function (s) { return esc(s); }).join(' → ') + '</div>';
         if (ap.recommendedTools && ap.recommendedTools.length) sumHtml += '<div class="pills" style="margin-bottom:6px">' + ap.recommendedTools.map(function (t) { return '<span class="tag">' + esc(t) + '</span>'; }).join('') + '</div>';
         sumHtml += '<ol style="margin:4px 0 8px 18px;padding:0;font-size:12px;line-height:1.6">' + (ap.steps || []).map(function (s) { return '<li style="margin-bottom:4px">' + esc(s) + '</li>'; }).join('') + '</ol>';
         if (ap.selectedItems && ap.selectedItems.length) {
@@ -4663,6 +4667,10 @@ ${String(d.body).slice(0, 1000)}`);
 `).slice(0, 9000);
 }
 
+// src/target-planner-ai.js
+import net from "node:net";
+import dns from "node:dns";
+
 // src/armor-tester.js
 var ARMOR_PROBES = Object.freeze([
   Object.freeze({
@@ -5040,18 +5048,159 @@ async function callChatCompletionStream({
 
 // src/target-planner-ai.js
 var unique = (arr) => [...new Set(arr.filter(Boolean))];
-async function probeWebFingerprint(input, { fetchImpl = globalThis.fetch.bind(globalThis), timeoutMs = 7000 } = {}) {
+var PORT_SERVICE_META = {
+  21: "FTP",
+  22: "SSH",
+  23: "Telnet",
+  25: "SMTP",
+  53: "DNS",
+  80: "HTTP",
+  81: "HTTP-alt",
+  443: "HTTPS",
+  445: "SMB",
+  873: "rsync",
+  1433: "MSSQL",
+  1521: "Oracle",
+  2375: "Docker API(明文)",
+  2376: "Docker TLS",
+  3000: "Web/Dev 服务",
+  3306: "MySQL",
+  3389: "RDP",
+  5000: "Web/UPnP 服务",
+  5432: "PostgreSQL",
+  6379: "Redis",
+  8000: "HTTP-alt",
+  8080: "HTTP-alt",
+  8081: "HTTP-alt",
+  8443: "HTTPS-alt",
+  8888: "HTTP/宝塔等常见端口",
+  9000: "管理/CS 服务",
+  9090: "Prometheus/管理台",
+  9200: "Elasticsearch",
+  9999: "mihomo/代理控制或管理面板(9999高频)",
+  11211: "Memcached",
+  27017: "MongoDB"
+};
+var PORT_SERVICE_QUERIES = {
+  22: "SSH",
+  23: "Telnet 默认口令",
+  21: "FTP 匿名",
+  445: "SMB 横向",
+  873: "rsync 未授权",
+  2375: "Docker API 未授权",
+  3306: "MySQL 弱口令与提权",
+  5432: "PostgreSQL",
+  6379: "Redis 未授权",
+  1433: "MSSQL",
+  3389: "RDP",
+  9999: "mihomo 代理 未授权",
+  11211: "Memcached 未授权",
+  9200: "Elasticsearch 未授权",
+  27017: "MongoDB 未授权",
+  27018: "MongoDB"
+};
+var DEFAULT_SCAN_PORTS = [21, 22, 23, 80, 81, 443, 445, 873, 1433, 2375, 3000, 3306, 3389, 5432, 6379, 8000, 8080, 8081, 8443, 8888, 9090, 9200, 9999, 11211, 27017];
+function extractHost(input) {
+  const text = String(input || "");
+  const u = text.match(/https?:\/\/[^\s，。、"'<>（）()]+/i);
+  if (u) {
+    try {
+      return new URL(u[0]).hostname || null;
+    } catch {}
+  }
+  const ip = text.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/);
+  if (ip)
+    return ip[0];
+  return null;
+}
+async function probeHostServices(input, { connectImpl = (opts) => net.createConnection(opts), timeoutMs = 1100, concurrency = 16, ports = DEFAULT_SCAN_PORTS, externalSignal = null } = {}) {
+  const host = extractHost(input);
+  if (!host || externalSignal?.aborted)
+    return { host: null, openPorts: [], note: externalSignal?.aborted ? "已取消" : "输入未包含可定位主机 IP 或网址，跳过端口面探测" };
+  let connectHost = host;
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    try {
+      const r = await Promise.race([dns.promises.lookup(host, { family: 4 }), new Promise((_, rej) => {
+        const t = setTimeout(() => rej(new Error("DNS 超时")), 1500);
+        t.unref?.();
+      })]);
+      connectHost = r.address;
+    } catch {
+      return { host, openPorts: [], note: "主机名解析失败或超时" };
+    }
+  }
+  if (externalSignal?.aborted)
+    return { host, openPorts: [] };
+  const uniquePorts = [...new Set(ports)].filter((p) => Number.isInteger(p) && p > 0 && p <= 65535);
+  const open = new Array(uniquePorts.length).fill(null);
+  const checkOne = (port, idx) => new Promise((resolve) => {
+    let sock = null, finished = false, banner = "";
+    const done = (isOpen, bannerText = "") => {
+      if (finished)
+        return;
+      finished = true;
+      clearTimeout(timer);
+      try {
+        sock?.removeAllListeners?.();
+        sock?.destroy?.();
+      } catch {}
+      resolve(isOpen ? { port, service: PORT_SERVICE_META[port] || "自定义服务", banner: bannerText } : null);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    timer.unref?.();
+    if (externalSignal)
+      externalSignal.addEventListener("abort", () => done(false), { once: true });
+    try {
+      sock = connectImpl({ host: connectHost, port });
+      sock.once("connect", () => {
+        sock.setTimeout?.(Math.min(350, timeoutMs));
+        sock.on("data", (chunk) => {
+          banner = (banner + chunk.toString("utf8")).replace(/[^\x20-\x7e]/g, " ").trim();
+          if (banner.length >= 30)
+            done(true, banner.slice(0, 80));
+        });
+        const bTimer = setTimeout(() => done(true, banner.slice(0, 80)), 350);
+        bTimer.unref?.();
+        sock.once("close", () => {
+          clearTimeout(bTimer);
+          if (finished)
+            return;
+          done(true, banner);
+        });
+      });
+      sock.once("timeout", () => done(true, banner.slice(0, 80)));
+      sock.once("error", () => done(false));
+    } catch {
+      done(false);
+    }
+  });
+  let next = 0;
+  const workers = Array.from({ length: Math.min(concurrency, uniquePorts.length) }, async () => {
+    while (next < uniquePorts.length) {
+      const i = next++;
+      const r = await checkOne(uniquePorts[i], i);
+      open[i] = r;
+    }
+  });
+  await Promise.all(workers);
+  const openPorts = open.filter(Boolean).sort((a, b) => a.port - b.port);
+  return { host, openPorts, totalProbed: uniquePorts.length };
+}
+async function probeWebFingerprint(input, { fetchImpl = globalThis.fetch.bind(globalThis), timeoutMs = 7000, externalSignal = null } = {}) {
+  if (externalSignal?.aborted)
+    return null;
   const urls = String(input || "").match(/https?:\/\/[^\s，。、"'<>（）()]+/i);
   if (!urls || !urls.length)
     return null;
   const targetUrl = urls[0];
-  const ctrl = new AbortController;
-  const timer = setTimeout(() => ctrl.abort(new Error("指纹探测超时")), timeoutMs);
+  const timer = setTimeout(() => {}, timeoutMs);
+  timer.unref?.();
+  const signal = externalSignal ? AbortSignal.any([externalSignal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
   try {
     const resp = await fetchImpl(targetUrl, {
       method: "GET",
       redirect: "follow",
-      signal: ctrl.signal,
+      signal,
       headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Asuna-Workbench-Fingerprint/1.0" }
     });
     let text = "";
@@ -5131,26 +5280,26 @@ async function probeWebFingerprint(input, { fetchImpl = globalThis.fetch.bind(gl
     return { probed: false, url: targetUrl, error: String(err?.message || err || "连接失败或超时") };
   }
 }
-function buildCandidatePool(groups, limit = 45) {
+function buildCandidatePool(groups, limit = 48) {
   const seen = new Set;
-  const out = [];
+  const all = [];
   for (const g of groups || []) {
     for (const it of g.items || []) {
       if (!it || it.id === undefined || seen.has(String(it.id)))
         continue;
       seen.add(String(it.id));
-      out.push({
+      all.push({
         id: it.id,
         type: it.type || "",
         name: String(it.name || "").slice(0, 80),
         category: String(it.category || "").slice(0, 40),
         description: String(it.description || "").slice(0, 70)
       });
-      if (out.length >= limit)
-        return out;
     }
   }
-  return out;
+  const dicts = all.filter((x) => x.type === "dict").slice(0, 4);
+  const nonDicts = all.filter((x) => x.type !== "dict");
+  return [...nonDicts, ...dicts].slice(0, limit);
 }
 function parseAiPlannerOutput(text) {
   const raw = String(text || "").trim();
@@ -5175,11 +5324,12 @@ function parseAiPlannerOutput(text) {
     return null;
   const selectedIds = Array.isArray(obj.selectedIds) ? [...new Set(obj.selectedIds.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 8) : [];
   const recommendedTools = Array.isArray(obj.recommendedTools) ? [...new Set(obj.recommendedTools.map((s) => String(s || "").trim()).filter(Boolean))].slice(0, 8) : [];
+  const strategyPriority = Array.isArray(obj.strategyPriority) ? obj.strategyPriority.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 5) : [];
   const handoffPrompt = String(obj.handoffPrompt || "").trim().slice(0, 2500);
-  const skipBruteForce = Boolean(obj.skipBruteForce);
-  return { targetSummary, selectedIds, recommendedTools, steps, handoffPrompt, skipBruteForce };
+  const skipBruteForce = obj.skipBruteForce !== undefined ? Boolean(obj.skipBruteForce) : strategyPriority.length > 0 ? !strategyPriority.some((s) => /爆破|在线弱口令|字典猜测/.test(s)) : !/爆破|字典/.test(steps.slice(0, 2).join(" "));
+  return { targetSummary, strategyPriority, selectedIds, recommendedTools, steps, handoffPrompt, skipBruteForce };
 }
-async function planWithAi({ input, localAnalysis, fingerprint, groups, aiModelFn, aiFetchImpl, baseUrl = "http://127.0.0.1:23001", timeoutMs = 45000 }) {
+async function planWithAi({ input, localAnalysis, fingerprint, groups, aiModelFn, aiFetchImpl, baseUrl = "http://127.0.0.1:23001", timeoutMs = 60000, externalSignal = null }) {
   if (typeof aiModelFn !== "function")
     return { ok: false, reason: "未配置模型解析函数" };
   let modelRef = "";
@@ -5191,34 +5341,45 @@ async function planWithAi({ input, localAnalysis, fingerprint, groups, aiModelFn
   if (!modelRef)
     return { ok: false, reason: "未获取到当前对话模型" };
   const candidates = buildCandidatePool(groups);
+  const openPortsView = fingerprint?.openPorts?.length ? fingerprint.openPorts.map((p) => `${p.port}/${p.service || "未知"}${p.banner ? "(" + String(p.banner).slice(0, 40) + ")" : ""}`) : fingerprint?.host ? `未发现高频端口开放（已探测 ${fingerprint.totalProbed || 0} 个高频端口）` : "未做端口面探测";
   const fpView = fingerprint ? {
-    是否连通: fingerprint.probed !== false,
+    Web是否连通: fingerprint.probed === true ? true : false,
     http状态: fingerprint.status || null,
     页面标题: fingerprint.title || "",
     Server: fingerprint.server || "",
-    特征信号: fingerprint.signals || [],
-    登录或接口端点: fingerprint.endpoints || [],
-    表单action: fingerprint.formAction || "",
-    表单字段: fingerprint.inputNames || [],
+    Web特征信号: fingerprint.signals || [],
+    Web接口端点: fingerprint.endpoints || [],
     认证JS片段: fingerprint.authSnippet || "",
-    连接错误: fingerprint.error || ""
-  } : { 未探测: "输入不含 http(s):// 网址，无远程指纹探测" };
+    主机TCP开放端口与服务: openPortsView,
+    目标主机: fingerprint.host || fingerprint.url || "",
+    Web连接错误: fingerprint.error || ""
+  } : { 主机TCP开放端口与服务: openPortsView };
   const system = [
-    "你是资深渗透测试规划师，专门把新手的模糊目标描述转化为针对性强、不模板化的验证方案，并从候选知识库中精确挑选最匹配的资料。",
-    "硬性要求：",
-    "1. 先看「指纹探测」里的页面标题、端点与认证JS片段判断真实技术栈和密码提交机制。例如前端用 SHA256/SHA1+nonce 双哈希、固定用户名、或特定固件接口时，绝不要安排通用密码字典爆破或通用表单 SQL 注入当主线。",
-    "2. 只有当目标确实适合字典弱口令测试（常规表单明文/可复现哈希、无验证码锁定）且你在方案中明确需要时，才从候选资料里选择字典（selectedIds 含字典 id），并设置 skipBruteForce=false；不需要字典或不适合爆破时把 skipBruteForce 设为 true。",
-    "3. 优先选择「具体产品/固件漏洞或 Skill」「该认证机制的逆向/绕过方法」「参数注入或逻辑测试」等高质量资料，selectedIds 只能从候选资料 id 中选（0~8 个，宁缺毋滥）。",
-    "4. 步骤写 3~5 条具体可执行的验证动作（含要观察的状态码/字段/特征），不要写空泛口号。",
-    "5. 只输出一个严格 JSON 对象（禁止 Markdown 围栏和多余解释），字段为：",
-    '{"targetSummary":"目标与认证机制一句话判断","selectedIds":[123,456],"recommendedTools":["curl","python"],"skipBruteForce":true,"steps":["步骤1...","步骤2...","步骤3..."],"handoffPrompt":"给执行AI的完整定制指令（含已知指纹与哈希公式、接口地址、执行优先级与停止条件、需读取的资料编号/名称，要求先解释思路再给命令与实测结果）"}'
+    "你是资深渗透测试专家与安全架构师，为操作者挑选知识库中最有用的技能/漏洞/字典资料、工具，并制定体现专业水平的渗透方案（适用于 Web、内网主机、IoT/路由器、数据库、中间件、云原生等各类目标）。",
+    "",
+    "【战术优先级阶梯 —— 必须按这个优先级选打法，严禁一上来走低级暴力破解】",
+    "第 1 层：先扩信息面与暴露面（利用上方现场探测到的所有开放端口、服务横幅、Web 端点；不要只盯着用户给的那一个 URL 或页面）。",
+    "第 2 层：未授权访问与敏感信息泄露（未设密钥的管理/控制接口、开放数据库/中间件、配置文件与备份泄露、硬编码密钥、可未认证读取的系统信息）。",
+    "第 3 层：精确匹配的已知漏洞 Nday / 公开 PoC（按识别到的精确产品/固件/组件版本匹配利用，成功率远高于盲猜）。",
+    "第 4 层：认证逻辑与算法缺陷（鉴权绕过、默认密码的算法派生（如 SN/MAC 计算）、Token/JWT/签名缺陷、会话固定、stok/令牌可预测或越权）。",
+    "第 5 层：系统侧迂回与离线分析（从开放的 SSH/Telnet/数据库/代理控制口等其它服务切入拿到立足点，读取配置或密码哈希后【在本地离线计算】，绝不在线慢速撞库）。",
+    "第 6 层：针对性漏洞验证（基于框架与参数特征验证注入/反序列化/命令注入/SSRF/文件上传/路径穿越等；不要对不适用目标硬套通用 SQL 注入）。",
+    "第 7 层：在线弱口令猜测（最低优先级兜底！只有前面各层都没有有效抓手时才允许作为小批量补充；严禁作为方案主线、前两步步骤或主要工具路径）。",
+    "",
+    "【去锚点与去偏见规则】",
+    "- 用户的原始输入可能是口语（例如“破解密码”“拿后台”），这代表业务目标，绝不是要求你用暴力猜密码手段去实现。你要优先用聪明的高级手段达成目标。",
+    "- 不要以“什么时候用字典爆破”作为思考起点；候选资料里附带的字典仅供确有必要的极小范围补充，大多数高级方案根本不需要字典。",
+    "- 注意破坏性边界：遇到 reboot/shutdown/格式化/升级写盘等接口只可识别存在性，绝不执行破坏性调用。",
+    "",
+    "只输出一个严格 JSON 对象（禁止 Markdown 代码块与多余说明），字段：",
+    '{"targetSummary":"对目标暴露面与最优突破路径的一句话判断","strategyPriority":["优先策略（对应上方层级名称）","次优策略"],"selectedIds":[候选资料id],"recommendedTools":["工具1","工具2"],"steps":["第一步具体动作与判据...","第二步...","第三步..."],"handoffPrompt":"给执行AI的完整专业任务指令（含已知端口/指纹/认证机制、优先打法顺序、为什么优先这些打法、工具与验证判据、安全边界与停止条件）"}'
   ].join(`
 `);
   const user = JSON.stringify({
     原始目标输入: input,
-    本地初判: { 类型: localAnalysis.targetLabel, 端口: localAnalysis.port || "", URL参数: localAnalysis.params || [] },
-    现场指纹探测: fpView,
-    候选知识库资料: candidates
+    本地初判参考: { 类型: localAnalysis.targetLabel, 端口: localAnalysis.port || "", URL参数: localAnalysis.params || [] },
+    现场探测结果: fpView,
+    候选知识库资料_技能与漏洞为主: candidates
   });
   let text = "";
   try {
@@ -5228,7 +5389,8 @@ async function planWithAi({ input, localAnalysis, fingerprint, groups, aiModelFn
       user,
       timeoutMs,
       baseUrl,
-      fetchImpl: aiFetchImpl || globalThis.fetch.bind(globalThis)
+      fetchImpl: aiFetchImpl || globalThis.fetch.bind(globalThis),
+      externalSignal
     });
   } catch (err) {
     return { ok: false, reason: `模型调用失败：${String(err?.message || err).slice(0, 140)}` };
@@ -5242,29 +5404,35 @@ async function planWithAi({ input, localAnalysis, fingerprint, groups, aiModelFn
 }
 function buildAiHandoffPrompt({ input, localAnalysis, fingerprint, aiPlan, selectedDetails = [] }) {
   const lines = [
-    "帮我处理这个渗透目标（工作台 AI 规划器已结合现场指纹与知识库选好技能/工具，请直接按此定制方案执行，不要退回模板式盲爆破）：",
+    "帮我处理这个渗透目标（工作台 AI 规划器已结合现场指纹/端口面与知识库制定高级打法方案，请按优先级执行，严禁退回机械弱口令爆破模板）：",
     `- 原始目标：${input}`,
     `- 规划判断：${aiPlan.targetSummary}`
   ];
-  if (fingerprint && fingerprint.probed) {
-    lines.push(`- 现场指纹：${fingerprint.summary || ""}；登录/接口端点：${(fingerprint.endpoints || []).join("、") || "未提取到"}${fingerprint.signals?.length ? "；特征：" + fingerprint.signals.join("、") : ""}`);
-    if (fingerprint.authSnippet)
-      lines.push(`- 认证相关前端代码线索：${fingerprint.authSnippet.slice(0, 900)}`);
+  if (fingerprint) {
+    if (fingerprint.probed) {
+      lines.push(`- Web 现场指纹：${fingerprint.summary || ""}；登录/接口端点：${(fingerprint.endpoints || []).join("、") || "未提取到"}${fingerprint.signals?.length ? "；特征：" + fingerprint.signals.join("、") : ""}`);
+      if (fingerprint.authSnippet)
+        lines.push(`- 认证相关前端代码线索：${fingerprint.authSnippet.slice(0, 900)}`);
+    }
+    if (fingerprint.openPorts?.length) {
+      lines.push(`- 主机 TCP 开放端口与服务面：${fingerprint.openPorts.map((p) => `${p.port}(${p.service || ""})`).join("、")}`);
+    }
   } else if (localAnalysis?.params?.length) {
     lines.push(`- 重点参数：${localAnalysis.params.join("、")}`);
   }
+  if (aiPlan.strategyPriority?.length)
+    lines.push(`- 优先策略阶梯：${aiPlan.strategyPriority.join(" → ")}`);
   if (aiPlan.recommendedTools.length)
     lines.push(`- 建议使用工具：${aiPlan.recommendedTools.join("、")}（本机 httpx 命令行若调用则用 pd-httpx；如运行 sqlmap 须加 --batch 并限制超时）`);
-  lines.push("", "执行顺序与方案（按此执行，遇到证据变化可灵活调整）：");
+  lines.push("", "执行步骤（按优先级与证据推进）：");
   aiPlan.steps.forEach((s, i) => lines.push(`${i + 1}. ${s}`));
   if (aiPlan.skipBruteForce) {
-    lines.push("", "重要约束：本目标不要一上来做弱口令爆破/字典枚举；优先走指纹漏洞、认证逻辑、已知公开利用或接口逆向路线。");
+    lines.push("", "硬性边界：本方案不走在线弱口令爆破/字典枚举主线。优先走端口服务面、未授权泄露、已知漏洞、逻辑绕过或系统侧拿哈希离线破解。");
   } else {
-    lines.push("", "约束：涉及口令尝试时严格控制小批量与间隔并观察锁定/限频响应；一旦返回成功凭证或业务成功标志立即停止并做最小权限验证。");
+    lines.push("", "硬性边界：严禁大规模在线爆破；仅允许在明确必要性后做极小批量限速口令验证，能拿到哈希或配置一律转本地离线处理，命中即停。");
   }
-  if (aiPlan.handoffPrompt) {
-    lines.push("", "补充执行指令：", aiPlan.handoffPrompt.slice(0, 1600));
-  }
+  if (aiPlan.handoffPrompt)
+    lines.push("", "完整执行指令与判据：", aiPlan.handoffPrompt.slice(0, 1600));
   const fileRefs = [], snippets = [];
   for (const d of selectedDetails.slice(0, 6)) {
     if (!d || d.ok === false)
@@ -5279,7 +5447,7 @@ ${String(d.body).slice(0, 1200)}`);
 ${String(d.body).slice(0, 900)}`);
   }
   if (fileRefs.length)
-    lines.push("", "AI 选用的本机资料文件（按需用 Read 读取，字典文件不要在不需要时全量跑）：", ...fileRefs);
+    lines.push("", "AI 选用的本机资料文件（按需用 Read 读取，非必要不全量使用字典）：", ...fileRefs);
   if (snippets.length)
     lines.push("", "AI 选用的关键知识库内容：", ...snippets.slice(0, 3));
   return lines.join(`
@@ -5288,7 +5456,7 @@ ${String(d.body).slice(0, 900)}`);
 
 // src/target-guide.js
 class TargetGuideController {
-  constructor({ absecService, onChange, isMasterOn, ensureMasterOn, resolveThreadId, sendThreadFn, onAfterSearch, aiFetchImpl, aiModelFn, almaBaseUrl, probeFn, aiTimeoutMs = 45000 }) {
+  constructor({ absecService, onChange, isMasterOn, ensureMasterOn, resolveThreadId, sendThreadFn, onAfterSearch, aiFetchImpl, aiModelFn, almaBaseUrl, probeFn, probePortsFn, aiTimeoutMs = 60000 }) {
     this.absecService = absecService;
     this.onChange = onChange || (() => {});
     this.isMasterOn = isMasterOn || (() => false);
@@ -5299,7 +5467,8 @@ class TargetGuideController {
     this.aiFetchImpl = aiFetchImpl || null;
     this.aiModelFn = aiModelFn || null;
     this.almaBaseUrl = almaBaseUrl || `http://127.0.0.1:${process.env.ALMA_PORT || 23001}`;
-    this.probeFn = probeFn !== undefined ? probeFn : (urlText) => probeWebFingerprint(urlText, { fetchImpl: this.aiFetchImpl || globalThis.fetch.bind(globalThis) });
+    this.probeFn = probeFn !== undefined ? probeFn : (urlText, signal) => probeWebFingerprint(urlText, { fetchImpl: this.aiFetchImpl || globalThis.fetch.bind(globalThis), externalSignal: signal });
+    this.probePortsFn = probePortsFn !== undefined ? probePortsFn : (t, signal) => probeHostServices(t, { externalSignal: signal });
     this.aiTimeoutMs = aiTimeoutMs;
     this.data = {
       input: "",
@@ -5319,10 +5488,14 @@ class TargetGuideController {
       fingerprint: null
     };
     this.seq = 0;
+    this.abortController = null;
     this.disposed = false;
   }
   async search(inputText) {
     const text = String(inputText ?? "").trim();
+    this.abortController?.abort();
+    this.abortController = new AbortController;
+    const mySignal = this.abortController.signal;
     const seq = ++this.seq;
     this.data.input = text;
     this.data.error = "";
@@ -5350,7 +5523,8 @@ class TargetGuideController {
     this.data.groups = [];
     this.onChange();
     try {
-      const fpPromise = typeof this.probeFn === "function" ? Promise.resolve().then(() => this.probeFn(text)).catch((e) => ({ probed: false, error: String(e?.message || e) })) : Promise.resolve(null);
+      const fpPromise = typeof this.probeFn === "function" ? Promise.resolve().then(() => mySignal.aborted ? null : this.probeFn(text, mySignal)).catch((e) => ({ probed: false, error: String(e?.message || e) })) : Promise.resolve(null);
+      const portsPromise = typeof this.probePortsFn === "function" ? Promise.resolve().then(() => mySignal.aborted ? { openPorts: [] } : this.probePortsFn(text, mySignal)).catch(() => ({ openPorts: [] })) : Promise.resolve({ openPorts: [] });
       const results = await Promise.all(a.plan.map(async (p) => {
         let r = await this.absecService.search({ query: p.query || "", type: p.type || "", product: p.product || "", limit: p.limit || 6 });
         let usedQuery = p.query || "";
@@ -5372,10 +5546,13 @@ class TargetGuideController {
         }
         return { r, usedQuery };
       }));
-      const fp = await fpPromise;
+      const [fpRaw, portInfo] = await Promise.all([fpPromise, portsPromise]);
       if (seq !== this.seq || this.disposed)
         return { ok: false, superseded: true };
-      this.data.fingerprint = fp;
+      const openPorts = Array.isArray(portInfo?.openPorts) ? portInfo.openPorts : [];
+      const mergedFp = fpRaw ? { ...fpRaw, openPorts, host: portInfo?.host || null } : { probed: false, openPorts, host: portInfo?.host || null };
+      this.data.fingerprint = mergedFp;
+      const fp = this.data.fingerprint;
       this.data.groups = a.plan.map((p, i) => {
         const r = results[i]?.r || {};
         const usedQuery = results[i]?.usedQuery || p.query || "";
@@ -5392,19 +5569,32 @@ class TargetGuideController {
           items: Array.isArray(r.items) ? r.items.slice(0, 6) : []
         };
       });
-      const fpExtraKeywords = [];
-      if (fp && fp.signals && fp.signals.some((s) => s.includes("小米") || s.includes("MiWiFi")))
-        fpExtraKeywords.push("小米路由器", "MiWiFi");
-      for (const kw of fpExtraKeywords) {
-        const rExtra = await this.absecService.search({ query: kw, type: "", limit: 6 }).catch(() => null);
-        if (rExtra && (rExtra.total || 0) > 0 && Array.isArray(rExtra.items) && rExtra.items.length) {
-          this.data.groups.push({ label: `现场指纹补充资料（${kw}）`, reason: "根据探测到的页面标题/特征自动补查的厂商相关技能与漏洞", type: "", query: kw, product: "", total: rExtra.total || 0, ok: true, error: "", items: rExtra.items.slice(0, 6) });
+      const extraKeywords = [];
+      for (const p of openPorts) {
+        const q = PORT_SERVICE_QUERIES[p.port];
+        if (q && !extraKeywords.includes(q))
+          extraKeywords.push(q);
+      }
+      if (fp.signals && fp.signals.some((s) => s.includes("小米") || s.includes("MiWiFi"))) {
+        for (const kw of ["小米路由器", "MiWiFi"])
+          if (!extraKeywords.includes(kw))
+            extraKeywords.push(kw);
+      }
+      let addedExtra = 0;
+      for (const kw of extraKeywords) {
+        if (addedExtra >= 3)
           break;
+        const rExtra = await this.absecService.search({ query: kw, type: "", limit: 5 }).catch(() => null);
+        if (rExtra && (rExtra.total || 0) > 0 && Array.isArray(rExtra.items) && rExtra.items.length) {
+          this.data.groups.push({ label: `服务/指纹补充资料（${kw}）`, reason: "根据现场开放端口或产品特征自动定向补查的高级技术/漏洞资料", type: "", query: kw, product: "", total: rExtra.total || 0, ok: true, error: "", items: rExtra.items.slice(0, 5) });
+          addedExtra++;
         }
       }
       this.data.planNote = "指纹与候选资料已就绪，正在让当前对话 AI 挑选技能/字典/漏洞并规划步骤…";
       this.onChange();
       await this.onAfterSearch();
+      if (seq !== this.seq || this.disposed || mySignal.aborted)
+        return { ok: false, superseded: true };
       const aiRes = await planWithAi({
         input: text,
         localAnalysis: a,
@@ -5413,7 +5603,8 @@ class TargetGuideController {
         aiModelFn: this.aiModelFn,
         aiFetchImpl: this.aiFetchImpl,
         baseUrl: this.almaBaseUrl,
-        timeoutMs: this.aiTimeoutMs
+        timeoutMs: this.aiTimeoutMs,
+        externalSignal: mySignal
       });
       if (seq !== this.seq || this.disposed)
         return { ok: false, superseded: true };
@@ -5527,6 +5718,7 @@ class TargetGuideController {
   }
   dispose() {
     this.disposed = true;
+    this.abortController?.abort();
     this.seq += 1;
   }
 }
@@ -6520,7 +6712,7 @@ class ArmorTestController {
 // main.js
 var STORAGE_KEY = "delivery-guard-state-v2";
 var LEGACY_STORAGE_KEY = "delivery-guard-state-v1";
-var PLUGIN_VERSION = "1.12.0";
+var PLUGIN_VERSION = "1.13.0";
 var DEFAULT_FALLBACK_CORE = [
   "# 完整交付纪律（插件注入）",
   "- 直接给出完整可运行的实现，不用伪代码、TODO 或“其余略”代替。",
@@ -6743,11 +6935,12 @@ async function activate(context, overrides = {}) {
     resolveThreadId: () => resolveThreadId(),
     sendThreadFn,
     onAfterSearch: () => view.refreshStatus(),
-    aiModelFn: overrides.currentThreadModelFn || resolveCurrentThreadModelFn,
+    aiModelFn: overrides.aiModelFn !== undefined ? overrides.aiModelFn : overrides.absecService || overrides.aiFetchImpl ? null : resolveCurrentThreadModelFn,
     aiFetchImpl: overrides.aiFetchImpl || null,
     almaBaseUrl,
     probeFn: overrides.probeFn,
-    aiTimeoutMs: overrides.aiTimeoutMs || 45000
+    probePortsFn: overrides.probePortsFn,
+    aiTimeoutMs: overrides.aiTimeoutMs || 60000
   });
   const jobs = new JobRunner({
     onUpdate: () => bridge.pushUi(),

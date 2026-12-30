@@ -65,6 +65,7 @@ test('TargetGuideController uses AI chosen skills and custom steps in handoff in
     aiModelFn: async () => 'magpie:kimi-test',
     aiFetchImpl: async () => sseResponse(planJson),
     probeFn: async () => ({ probed: true, status: 200, title: '小米路由器', signals: ['小米 MiWiFi 路由器'], endpoints: ['/cgi-bin/luci/api/xqsystem/login'], authSnippet: 'oldPwd = SHA256(nonce + SHA256(pwd))', summary: '标题「小米路由器」，Server: nginx' }),
+    probePortsFn: async () => ({ host: '192.168.31.1', openPorts: [{ port: 22, service: 'SSH', banner: 'SSH-2.0-dropbear' }, { port: 9999, service: 'mihomo/代理控制' }] }),
   });
   const r = await guide.search('http://192.168.31.1/cgi-bin/luci/web 有个登录框');
   assert.equal(r.planSource, 'ai');
@@ -77,7 +78,7 @@ test('TargetGuideController uses AI chosen skills and custom steps in handoff in
   assert.equal(h.ok, true);
   assert.equal(sent.length, 1);
   assert.ok(sent[0].text.includes('双哈希') && sent[0].text.includes('MiWiFi'));
-  assert.ok(sent[0].text.includes('本目标不要一上来做弱口令爆破'));
+  assert.ok(sent[0].text.includes('本方案不走在线弱口令爆破'));
   assert.ok(sent[0].text.includes('MiWiFi stok bypass'));
   assert.ok(!sent[0].text.includes('admin/admin123'), 'AI plan prompt must not contain template credential strings');
 });
@@ -91,6 +92,7 @@ test('TargetGuideController falls back cleanly to non-rigid local steps when AI 
     aiModelFn: async () => 'magpie:kimi-test',
     aiFetchImpl: async () => { throw new Error('mock model offline'); },
     probeFn: async () => null,
+    probePortsFn: async () => ({ openPorts: [] }),
   });
   const r = await guide.search('http://10.0.0.2/login');
   assert.equal(r.planSource, 'local');
@@ -105,4 +107,66 @@ test('planWithAi returns clear reason when current model cannot be resolved', as
   const r = await planWithAi({ input: 'x', localAnalysis: {}, fingerprint: null, groups: [], aiModelFn: async () => '', aiFetchImpl: async () => sseResponse('{}') });
   assert.equal(r.ok, false);
   assert.match(r.reason, /未获取到当前对话模型/);
+});
+
+import { EventEmitter } from 'node:events';
+import { probeHostServices, buildCandidatePool } from '../plugin/src/target-planner-ai.js';
+
+test('probeHostServices 并行探测主机端口并抓取横幅，非主机文本不触发盲扫', async () => {
+  const connectImpl = ({ port }) => {
+    const sock = new EventEmitter();
+    sock.destroy = () => {};
+    sock.setTimeout = () => {};
+    sock.removeAllListeners = () => {};
+    setTimeout(() => {
+      if (port === 22) { sock.emit('connect'); sock.emit('data', Buffer.from('SSH-2.0-dropbear_2019')); }
+      else if (port === 9999) { sock.emit('connect'); setTimeout(() => sock.emit('close'), 60); }
+      else { sock.emit('error', new Error('ECONNREFUSED')); }
+    }, 5);
+    return sock;
+  };
+  const r = await probeHostServices('http://192.168.1.99/cgi-bin/luci/web', { connectImpl, timeoutMs: 800 });
+  assert.equal(r.host, '192.168.1.99');
+  assert.deepEqual(r.openPorts.map((p) => p.port), [22, 9999]);
+  assert.ok(r.openPorts[0].banner.includes('SSH-2.0'));
+  assert.equal(r.openPorts[1].service.includes('mihomo'), true);
+
+  let called = 0;
+  const skip = await probeHostServices('Nacos 配置中心', { connectImpl: () => { called++; return {}; } });
+  assert.equal(called, 0);
+  assert.deepEqual(skip.openPorts, []);
+});
+
+test('buildCandidatePool 让技能与漏洞优先且字典最多占 4 席，避免爆破字典淹没候选池', () => {
+  const groups = [
+    { items: Array.from({ length: 10 }, (_, i) => ({ id: i + 1, type: 'dict', name: 'dict-' + i })) },
+    { items: Array.from({ length: 6 }, (_, i) => ({ id: 100 + i, type: 'skill', name: 'skill-' + i })) },
+    { items: [{ id: 200, type: 'vuln', name: 'cve-x' }] },
+  ];
+  const pool = buildCandidatePool(groups, 12);
+  assert.equal(pool.filter((x) => x.type === 'dict').length, 4);
+  assert.equal(pool[0].type, 'skill');
+  assert.equal(pool[pool.length - 1].type, 'dict');
+});
+
+test('planWithAi 提示词与 Schema 不再包含 skipBruteForce 锚点字段，并由 strategyPriority 推导免爆破属性', async () => {
+  let sentBody = '';
+  const aiFetchImpl = async (url, init) => {
+    sentBody = String(init.body || '');
+    return sseResponse(JSON.stringify({
+      targetSummary: '22 SSH 与 9999 开放，优先从外围服务切入再离线处理哈希',
+      strategyPriority: ['系统侧迂回与离线分析', '未授权访问与敏感信息泄露'],
+      selectedIds: [1], recommendedTools: ['python', 'ssh'], steps: ['测试 SSH 弱口令 root:root', '读取配置哈希离线破解'],
+      handoffPrompt: '优先走 SSH 与 9999 侧翼入口。',
+    }));
+  };
+  const groups = [{ items: [{ id: 1, type: 'skill', name: 'SSH 系统渗透' }] }];
+  const r = await planWithAi({ input: 'http://10.0.0.5/web', localAnalysis: { targetLabel: 'Web' }, fingerprint: { openPorts: [{ port: 22, service: 'SSH' }, { port: 9999, service: 'mihomo' }] }, groups, aiModelFn: async () => 'p:m', aiFetchImpl });
+  assert.equal(r.ok, true);
+  const parsedReq = JSON.parse(sentBody);
+  const sysText = (parsedReq.messages || []).filter((m) => m.role === 'system').map((m) => (m.parts || m.content || []).map((p) => p.text || p).join('')).join('\n') || JSON.stringify(parsedReq);
+  assert.ok(sysText.includes('战术优先级阶梯'));
+  assert.ok(!sysText.includes('"skipBruteForce"'), 'schema must not expose skipBruteForce anchor field');
+  assert.equal(r.plan.skipBruteForce, true, 'derived from strategyPriority');
+  assert.ok(sysText.includes('SSH') || sentBody.includes('22'), 'port surface context sent to AI');
 });
